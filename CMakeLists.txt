@@ -115,3 +115,21 @@ target_link_directories(sioyek PRIVATE
 install(TARGETS sioyek
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
+
+enable_testing()
+add_executable(test_compat tests/test_compat.cpp)
+target_include_directories(test_compat PRIVATE
+    .
+    pdf_viewer
+    ${SDL2_INCLUDE_DIRS}
+)
+target_compile_definitions(test_compat PRIVATE SIOYEK_QT6)
+target_link_libraries(test_compat PRIVATE
+    ${SDL2_LIBRARIES}
+    Threads::Threads
+)
+add_test(NAME compat_unit COMMAND test_compat)
+add_test(NAME e2e_xvfb
+    COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test_e2e_xvfb.sh $<TARGET_FILE:sioyek> ${CMAKE_SOURCE_DIR}/tutorial.pdf
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
