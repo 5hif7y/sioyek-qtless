@@ -868,6 +868,7 @@ int main(int argc, char* args[]) {
 
 #ifndef SIOYEK_ANDROID
     if (guard.isPrimary()) {
+        app.set_run_guard(&guard);
         QObject::connect(&guard, &RunGuard::messageReceived, [&main_widget](const QByteArray& message, QLocalSocket* socket) {
             QStringList args = deserialize_string_array(message);
             bool nofocus = args.indexOf("--nofocus") != -1;

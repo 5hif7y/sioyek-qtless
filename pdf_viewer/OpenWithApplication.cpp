@@ -1,4 +1,5 @@
 #include "OpenWithApplication.h"
+#include "RunGuard.h"
 #include "main_widget.h"
 #include "pdf_view_opengl_widget.h"
 #include "platform/sdl_window.h"
@@ -59,6 +60,7 @@ int OpenWithApplication::exec() {
 
     bool running = true;
     SDL_Event event;
+    std::string last_window_title = "Sioyek";
 
     while (running) {
         // Check if main_widget has requested exit
@@ -302,6 +304,20 @@ int OpenWithApplication::exec() {
                     break;
                 }
             } while (SDL_PollEvent(&event));
+        }
+
+        // Poll single-instance UNIX socket IPC (CLI forwarding, SyncTeX forward search)
+        if (run_guard) {
+            run_guard->poll_events();
+        }
+
+        // Propagate document/window title changes to the SDL window
+        {
+            std::string cur_title = main_widget->windowTitle().toStdString();
+            if (!cur_title.empty() && cur_title != last_window_title) {
+                sdl_win.set_title(cur_title);
+                last_window_title = cur_title;
+            }
         }
 
         // Process periodic timers (validation interval, etc.)
