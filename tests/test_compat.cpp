@@ -257,7 +257,7 @@ void test_painter_and_input_and_network() {
         r->deleteLater();
     });
     QNetworkRequest req;
-    req.setUrl(QUrl("https://example.invalid/test"));
+    req.setUrl(QUrl(QString("https://example.invalid/test")));
     mgr.get(req);
     QNetworkAccessManager::poll_all();
     assert(got_reply);
