@@ -1993,6 +1993,10 @@ void MainWidget::update_closest_link_with_opened_book_state(const OpenedBookStat
 void MainWidget::invalidate_render() {
     invalidate_ui();
     is_render_invalidated = true;
+    // Wake the SDL event loop immediately when called from the PdfRenderer worker thread.
+    SDL_Event ev{};
+    ev.type = SDL_USEREVENT;
+    SDL_PushEvent(&ev);
 }
 
 void MainWidget::invalidate_ui() {

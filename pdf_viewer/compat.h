@@ -891,7 +891,8 @@ class QObject;
 
 class QTimer {
 public:
-    static inline void* timeout = nullptr;
+    struct TimeoutSignal {};
+    static inline TimeoutSignal timeout{};
     int interval_ms = 100;
     bool active = false;
     uint32_t last_tick = 0;
@@ -966,13 +967,24 @@ public:
     static int connect(T* sender, void*, R* receiver, Func slot) {
         return 1;
     }
-    static int connect(QTimer* timer, void*, std::function<void()> slot) {
-        if (timer) timer->callback = slot;
+    template<typename Func>
+    static int connect(QTimer* timer, QTimer::TimeoutSignal*, Func&& slot) {
+        if (timer) {
+            timer->callback = [s = std::forward<Func>(slot)]() mutable { s(); };
+        }
         return 1;
     }
-    template<typename R>
-    static int connect(QTimer* timer, void*, R* receiver, std::function<void()> slot) {
-        if (timer) timer->callback = slot;
+    template<typename R, typename Func>
+    static int connect(QTimer* timer, QTimer::TimeoutSignal*, R* receiver, Func&& slot) {
+        if (timer) {
+            if constexpr (std::is_member_function_pointer_v<std::decay_t<Func>>) {
+                timer->callback = [receiver, slot]() {
+                    if (receiver) (receiver->*slot)();
+                };
+            } else {
+                timer->callback = [s = std::forward<Func>(slot)]() mutable { s(); };
+            }
+        }
         return 1;
     }
     template<typename Sender, typename Slot>
