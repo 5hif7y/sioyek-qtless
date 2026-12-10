@@ -1700,15 +1700,22 @@ inline int qmlRegisterType(const char*, int, int, const char*) { return 0; }
 class QCommandLineOption {
 public:
     QString name;
+    std::vector<std::string> all_names;
     QString desc;
     QString valName;
     QString defVal;
     QCommandLineOption(const QString& n, const QString& d = "", const QString& v = "", const QString& def = "")
-        : name(n), desc(d), valName(v), defVal(def) {}
+        : name(n), desc(d), valName(v), defVal(def) {
+        if (!n.isEmpty()) all_names.push_back(n.toStdString());
+    }
     QCommandLineOption(const QStringList& names, const QString& d = "", const QString& v = "", const QString& def = "")
         : desc(d), valName(v), defVal(def) {
         if (!names.empty()) name = names[0];
+        for (const auto& nm : names) {
+            all_names.push_back(nm.toStdString());
+        }
     }
+    bool takes_value() const { return !valName.isEmpty(); }
     void setDescription(const QString& d) { desc = d; }
     void setDefaultValue(const QString& v) { defVal = v; }
 };
@@ -1718,39 +1725,81 @@ public:
     std::vector<QCommandLineOption> options;
     std::map<std::string, std::vector<std::string>> parsed_options;
     std::vector<std::string> pos_args;
+    std::string app_desc;
     std::string err_text;
+    bool has_help_opt = false;
+    bool has_version_opt = false;
 
-    void setApplicationDescription(const QString&) {}
-    void addHelpOption() {}
-    void addVersionOption() {}
+    void setApplicationDescription(const QString& d) { app_desc = d.toStdString(); }
+    void addHelpOption() { has_help_opt = true; }
+    void addVersionOption() { has_version_opt = true; }
     void addOption(const QCommandLineOption& opt) { options.push_back(opt); }
     void addPositionalArgument(const QString&, const QString&, const QString& = "") {}
+
+    const QCommandLineOption* find_option(const std::string& opt_name) const {
+        for (const auto& opt : options) {
+            for (const auto& nm : opt.all_names) {
+                if (nm == opt_name) return &opt;
+            }
+        }
+        return nullptr;
+    }
+
+    QString helpText() const {
+        std::ostringstream oss;
+        if (!app_desc.empty()) oss << app_desc << "\n\n";
+        oss << "Options:\n";
+        if (has_help_opt) oss << "  -h, --help\tDisplay help on commandline options.\n";
+        if (has_version_opt) oss << "  -v, --version\tDisplay version information.\n";
+        for (const auto& opt : options) {
+            oss << "  --" << opt.name.toStdString();
+            if (opt.takes_value()) oss << " <" << opt.valName.toStdString() << ">";
+            if (!opt.desc.isEmpty()) oss << "\t" << opt.desc.toStdString();
+            oss << "\n";
+        }
+        return QString::fromStdString(oss.str());
+    }
 
     bool parse(const QStringList& args) {
         parsed_options.clear();
         pos_args.clear();
+        bool positional_only = false;
         for (size_t i = 1; i < args.size(); ++i) {
             std::string arg = args[i].toStdString();
-            if (arg.rfind("--", 0) == 0) {
+            if (positional_only) {
+                pos_args.push_back(arg);
+                continue;
+            }
+            if (arg == "--") {
+                positional_only = true;
+                continue;
+            }
+            if (arg.rfind("--", 0) == 0 && arg.size() > 2) {
                 size_t eq = arg.find('=');
                 if (eq != std::string::npos) {
                     std::string opt_name = arg.substr(2, eq - 2);
                     std::string val = arg.substr(eq + 1);
-                    parsed_options[opt_name].push_back(val);
+                    const QCommandLineOption* def = find_option(opt_name);
+                    std::string key = def ? def->name.toStdString() : opt_name;
+                    parsed_options[key].push_back(val);
                 } else {
                     std::string opt_name = arg.substr(2);
-                    if (i + 1 < args.size() && args[i + 1].toStdString().rfind("-", 0) != 0) {
-                        parsed_options[opt_name].push_back(args[++i].toStdString());
+                    const QCommandLineOption* def = find_option(opt_name);
+                    std::string key = def ? def->name.toStdString() : opt_name;
+                    if (def && def->takes_value() && i + 1 < args.size()) {
+                        parsed_options[key].push_back(args[++i].toStdString());
                     } else {
-                        parsed_options[opt_name].push_back("");
+                        parsed_options[key].push_back("");
                     }
                 }
             } else if (arg.rfind("-", 0) == 0 && arg.size() > 1) {
                 std::string opt_name = arg.substr(1);
-                if (i + 1 < args.size() && args[i + 1].toStdString().rfind("-", 0) != 0) {
-                    parsed_options[opt_name].push_back(args[++i].toStdString());
+                const QCommandLineOption* def = find_option(opt_name);
+                std::string key = def ? def->name.toStdString() : opt_name;
+                if (def && def->takes_value() && i + 1 < args.size()) {
+                    parsed_options[key].push_back(args[++i].toStdString());
                 } else {
-                    parsed_options[opt_name].push_back("");
+                    parsed_options[key].push_back("");
                 }
             } else {
                 pos_args.push_back(arg);
@@ -1759,7 +1808,13 @@ public:
         return true;
     }
 
-    void process(const QStringList& args) { parse(args); }
+    void process(const QStringList& args) {
+        parse(args);
+        if (has_help_opt && (isSet("help") || isSet("h"))) {
+            std::cout << helpText().toStdString();
+            std::exit(0);
+        }
+    }
     bool isSet(const QString& name) const {
         return parsed_options.find(name.toStdString()) != parsed_options.end();
     }
