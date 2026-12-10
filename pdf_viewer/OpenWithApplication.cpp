@@ -93,6 +93,10 @@ int OpenWithApplication::exec() {
                         main_widget->validate_render();
                     } else if (event.window.event == SDL_WINDOWEVENT_EXPOSED) {
                         main_widget->invalidate_render();
+                    } else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+                        main_widget->focused = true;
+                    } else if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+                        main_widget->focused = false;
                     } else if (event.window.event == SDL_WINDOWEVENT_CLOSE) {
                         std::cout << "[Sioyek SDL2] Exiting: SDL_WINDOWEVENT_CLOSE received.\n";
                         running = false;
@@ -297,10 +301,16 @@ int OpenWithApplication::exec() {
         // Process periodic timers (validation interval, etc.)
         QTimer::process_all_timers();
 
-        // Render frame if needed
-        if (main_widget->is_render_invalidated) {
-            main_widget->validate_render();
+        // Render frame if needed (either async invalidation or direct validate_render()/update())
+        if (main_widget->is_render_invalidated ||
+            main_widget->needs_repaint ||
+            (gl_widget && gl_widget->needs_repaint)) {
+            if (main_widget->is_render_invalidated) {
+                main_widget->validate_render();
+            }
+            main_widget->needs_repaint = false;
             if (gl_widget) {
+                gl_widget->needs_repaint = false;
                 gl_widget->paint_gl();
                 sdl_win.swap_buffers();
             }

@@ -1803,20 +1803,24 @@ class QWidget : public QObject {
 public:
     int widget_width = 1024;
     int widget_height = 768;
+    bool visible = true;
+    bool focused = true;
+    bool needs_repaint = false;
     QWidget(QWidget* parent = nullptr) {}
     virtual ~QWidget() = default;
-    virtual void setFocus() {}
-    virtual void show() {}
-    virtual void hide() {}
-    virtual bool isVisible() const { return true; }
+    virtual void setFocus() { focused = true; }
+    virtual void show() { visible = true; needs_repaint = true; }
+    virtual void hide() { visible = false; needs_repaint = true; }
+    virtual void setVisible(bool v) { visible = v; needs_repaint = true; }
+    virtual bool isVisible() const { return visible; }
     virtual void raise() {}
-    virtual void activateWindow() {}
-    virtual void showMaximized() {}
+    virtual void activateWindow() { focused = true; }
+    virtual void showMaximized() { visible = true; needs_repaint = true; }
     virtual void showMinimized() {}
-    virtual void showFullScreen() {}
-    virtual void showNormal() {}
-    virtual void update() {}
-    virtual void repaint() {}
+    virtual void showFullScreen() { visible = true; needs_repaint = true; }
+    virtual void showNormal() { visible = true; needs_repaint = true; }
+    virtual void update() { needs_repaint = true; }
+    virtual void repaint() { needs_repaint = true; }
     virtual int width() const { return widget_width; }
     virtual int height() const { return widget_height; }
     virtual int x() const { return 0; }
@@ -1840,7 +1844,7 @@ public:
     virtual QWidget* topLevelWidget() { return this; }
     virtual QWindow* windowHandle() const { static QWindow w; return &w; }
     virtual bool event(QEvent*) { return false; }
-    virtual bool hasFocus() const { return false; }
+    virtual bool hasFocus() const { return focused; }
     virtual void setFont(const QFont&) {}
     virtual void setStyleSheet(const QString&) {}
     virtual void setLayout(QLayout*) {}
