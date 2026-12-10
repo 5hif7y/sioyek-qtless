@@ -3,6 +3,7 @@
 #include <vector>
 #include <optional>
 #include <string>
+#include <cstring>
 #include <variant>
 #include <mupdf/fitz.h>
 #include <ctime>
