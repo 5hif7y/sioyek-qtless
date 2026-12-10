@@ -2339,8 +2339,9 @@ public:
     virtual bool restoreGeometry(const QByteArray&) { return true; }
     virtual QRect geometry() const { return rect(); }
     virtual QSize size() const { return QSize(widget_width, widget_height); }
-    virtual float devicePixelRatioF() const { return 1.0f; }
-    virtual float devicePixelRatio() const { return 1.0f; }
+    float dpi_scale = 1.0f;
+    virtual float devicePixelRatioF() const { return dpi_scale; }
+    virtual float devicePixelRatio() const { return dpi_scale; }
     virtual void makeCurrent() {}
     virtual void doneCurrent() {}
     virtual void setCursor(int) {}
@@ -2499,12 +2500,17 @@ struct QFont {
 
 inline QFont QGuiApplication::font() { return QFont(); }
 
-struct QFontMetrics {
-    QFontMetrics(const QFont&) {}
-    int width(const QString& s) const { return static_cast<int>(s.size()) * 8; }
-    int horizontalAdvance(const QString& s) const { return static_cast<int>(s.size()) * 8; }
-    int height() const { return 14; }
-    QRect boundingRect(const QString& s) const { return QRect(0, 0, width(s), height()); }
+struct QPainterBackend {
+    virtual ~QPainterBackend() = default;
+    virtual void draw_rect(float x, float y, float w, float h,
+                           float r, float g, float b, float a,
+                           int viewport_w, int viewport_h) = 0;
+    virtual void draw_text(const std::wstring& text, float x, float y,
+                           float r, float g, float b, float a,
+                           int viewport_w, int viewport_h) = 0;
+    virtual float measure_text(const std::wstring& text) = 0;
+    virtual int font_height() const = 0;
+    virtual int font_ascent() const = 0;
 };
 
 struct QBrush {
@@ -2547,39 +2553,209 @@ public:
 
 class QPainter {
 public:
-    QPainter() = default;
-    explicit QPainter(QWidget*) {}
-    void beginNativePainting() {}
-    void endNativePainting() {}
-    QFont font() const { return QFont(); }
-    void setFont(const QFont& = {}) {}
-    QPen pen() const { return QPen(); }
-    void setPen(const QPen& = {}) {}
-    void setPen(const QColor& = {}) {}
-    void setPen(Qt::PenStyle) {}
-    QBrush background() const { return QBrush(); }
-    void setBackground(const QBrush& = {}) {}
-    void setBackground(const QColor& = {}) {}
-    void setBackgroundMode(int) {}
-    void setBrush(const QBrush& = {}) {}
-    void setBrush(const QColor& = {}) {}
-    void setOpacity(float) {}
+    struct State {
+        QFont font;
+        QPen pen;
+        QBrush brush;
+        QBrush bg;
+        int bg_mode = Qt::TransparentMode;
+        float opacity = 1.0f;
+    };
 
-    void drawText(int, int, const QString&) {}
-    void drawText(const QPoint&, const QString&) {}
-    void drawText(const QRect&, int, const QString&, QRect* = nullptr) {}
-    void drawText(int, int, int, int, int, const QString&, QRect* = nullptr) {}
-    void drawRect(int, int, int, int) {}
-    void drawRect(const QRect&) {}
-    void fillRect(const QRect&, const QColor& = {}) {}
-    void fillRect(int, int, int, int, const QColor& = {}) {}
-    void drawLine(int, int, int, int) {}
-    void drawLine(const QPoint&, const QPoint&) {}
+    static inline QPainterBackend* active_backend = nullptr;
+    static inline int active_viewport_w = 0;
+    static inline int active_viewport_h = 0;
+    static inline float active_dpi_scale = 1.0f;
+
+    static void set_active_backend(QPainterBackend* backend, int vw, int vh, float scale = 1.0f) {
+        active_backend = backend;
+        active_viewport_w = vw;
+        active_viewport_h = vh;
+        active_dpi_scale = (scale > 0.0f) ? scale : 1.0f;
+    }
+
+    State st;
+    std::vector<State> stack;
+    QWidget* target_widget = nullptr;
+    bool in_native = false;
+
+    QPainter() = default;
+    explicit QPainter(QWidget* w) : target_widget(w) {}
+
+    void beginNativePainting() { in_native = true; }
+    void endNativePainting() { in_native = false; }
+
+    QFont font() const { return st.font; }
+    void setFont(const QFont& f = {}) { st.font = f; }
+    QPen pen() const { return st.pen; }
+    void setPen(const QPen& p = {}) { st.pen = p; }
+    void setPen(const QColor& c) { st.pen.c = c; }
+    void setPen(Qt::PenStyle s) { st.pen.s = s; }
+    QBrush background() const { return st.bg; }
+    void setBackground(const QBrush& b = {}) { st.bg = b; }
+    void setBackground(const QColor& c) { st.bg = QBrush(c); }
+    void setBackgroundMode(int m) { st.bg_mode = m; }
+    void setBrush(const QBrush& b = {}) { st.brush = b; }
+    void setBrush(const QColor& c) { st.brush = QBrush(c); }
+    void setOpacity(float o) { st.opacity = o; }
+
+    void save() { stack.push_back(st); }
+    void restore() {
+        if (!stack.empty()) {
+            st = stack.back();
+            stack.pop_back();
+        }
+    }
+
+    int vp_w() const {
+        if (active_viewport_w > 0) return active_viewport_w;
+        return target_widget ? target_widget->width() : 1024;
+    }
+    int vp_h() const {
+        if (active_viewport_h > 0) return active_viewport_h;
+        return target_widget ? target_widget->height() : 768;
+    }
+
+    void fillRect(int x, int y, int w, int h, const QColor& c = {}) {
+        if (!active_backend || in_native || w <= 0 || h <= 0) return;
+        float s = active_dpi_scale;
+        active_backend->draw_rect(x * s, y * s, w * s, h * s,
+                                  c.r, c.g, c.b, c.a * st.opacity,
+                                  vp_w(), vp_h());
+    }
+    void fillRect(const QRect& r, const QColor& c = {}) {
+        fillRect(r.x(), r.y(), r.width(), r.height(), c);
+    }
+
+    void drawRect(int x, int y, int w, int h) {
+        if (!active_backend || in_native || w <= 0 || h <= 0) return;
+        float s = active_dpi_scale;
+        float t = std::max(1.0f, s);
+        float fx = x * s, fy = y * s, fw = w * s, fh = h * s;
+        float a = st.pen.c.a * st.opacity;
+        active_backend->draw_rect(fx, fy, fw, t, st.pen.c.r, st.pen.c.g, st.pen.c.b, a, vp_w(), vp_h());
+        active_backend->draw_rect(fx, fy + fh - t, fw, t, st.pen.c.r, st.pen.c.g, st.pen.c.b, a, vp_w(), vp_h());
+        active_backend->draw_rect(fx, fy, t, fh, st.pen.c.r, st.pen.c.g, st.pen.c.b, a, vp_w(), vp_h());
+        active_backend->draw_rect(fx + fw - t, fy, t, fh, st.pen.c.r, st.pen.c.g, st.pen.c.b, a, vp_w(), vp_h());
+    }
+    void drawRect(const QRect& r) {
+        drawRect(r.x(), r.y(), r.width(), r.height());
+    }
+
+    void drawLine(int x1, int y1, int x2, int y2) {
+        if (!active_backend || in_native) return;
+        int min_x = std::min(x1, x2), max_x = std::max(x1, x2);
+        int min_y = std::min(y1, y2), max_y = std::max(y1, y2);
+        int w = std::max(1, max_x - min_x);
+        int h = std::max(1, max_y - min_y);
+        fillRect(min_x, min_y, w, h, st.pen.c);
+    }
+    void drawLine(const QPoint& a, const QPoint& b) {
+        drawLine(a.x(), a.y(), b.x(), b.y());
+    }
+
+    void drawText(int x, int y, const QString& text) {
+        if (!active_backend || in_native || text.isEmpty()) return;
+        std::wstring ws = text.toStdWString();
+        float s = active_dpi_scale;
+        float fx = x * s;
+        float fy = y * s;
+        int fh = active_backend->font_height();
+        int asc = active_backend->font_ascent();
+        if (st.bg_mode == Qt::OpaqueMode) {
+            float tw = active_backend->measure_text(ws);
+            active_backend->draw_rect(fx - 2.0f, fy - static_cast<float>(asc) - 1.0f,
+                                      tw + 4.0f, static_cast<float>(fh) + 2.0f,
+                                      st.bg.c.r, st.bg.c.g, st.bg.c.b, st.bg.c.a * st.opacity,
+                                      vp_w(), vp_h());
+        }
+        active_backend->draw_text(ws, fx, fy,
+                                  st.pen.c.r, st.pen.c.g, st.pen.c.b, st.pen.c.a * st.opacity,
+                                  vp_w(), vp_h());
+    }
+    void drawText(const QPoint& pt, const QString& text) {
+        drawText(pt.x(), pt.y(), text);
+    }
+    void drawText(const QRect& rect, int flags, const QString& text, QRect* boundingRect = nullptr) {
+        if (!active_backend || in_native || text.isEmpty()) return;
+        std::wstring ws = text.toStdWString();
+        std::vector<std::wstring> lines;
+        size_t start = 0;
+        while (start <= ws.size()) {
+            size_t nl = ws.find(L'\n', start);
+            if (nl == std::wstring::npos) {
+                lines.push_back(ws.substr(start));
+                break;
+            }
+            lines.push_back(ws.substr(start, nl - start));
+            start = nl + 1;
+        }
+        float s = active_dpi_scale;
+        int fh = active_backend->font_height();
+        int asc = active_backend->font_ascent();
+        float line_step = static_cast<float>(fh + 3);
+        float total_h = line_step * static_cast<float>(lines.size());
+        float rx = rect.x() * s;
+        float ry = rect.y() * s;
+        float rw = rect.width() * s;
+        float rh = rect.height() * s;
+        float start_y = ry + static_cast<float>(asc);
+        if (flags & Qt::AlignVCenter) {
+            start_y = ry + (rh - total_h) * 0.5f + static_cast<float>(asc);
+        } else if (flags & Qt::AlignBottom) {
+            start_y = ry + rh - total_h + static_cast<float>(asc);
+        }
+        float max_w = 0.0f;
+        for (size_t i = 0; i < lines.size(); ++i) {
+            float tw = active_backend->measure_text(lines[i]);
+            if (tw > max_w) max_w = tw;
+            float lx = rx;
+            if (flags & Qt::AlignHCenter) {
+                lx = rx + (rw - tw) * 0.5f;
+            } else if (flags & Qt::AlignRight) {
+                lx = rx + rw - tw;
+            }
+            float ly = start_y + static_cast<float>(i) * line_step;
+            if (st.bg_mode == Qt::OpaqueMode) {
+                active_backend->draw_rect(lx - 2.0f, ly - static_cast<float>(asc) - 1.0f,
+                                          tw + 4.0f, static_cast<float>(fh) + 2.0f,
+                                          st.bg.c.r, st.bg.c.g, st.bg.c.b, st.bg.c.a * st.opacity,
+                                          vp_w(), vp_h());
+            }
+            active_backend->draw_text(lines[i], lx, ly,
+                                      st.pen.c.r, st.pen.c.g, st.pen.c.b, st.pen.c.a * st.opacity,
+                                      vp_w(), vp_h());
+        }
+        if (boundingRect) {
+            *boundingRect = QRect(rect.x(), rect.y(),
+                                  static_cast<int>(max_w / s),
+                                  static_cast<int>(total_h / s));
+        }
+    }
+    void drawText(int x, int y, int w, int h, int flags, const QString& text, QRect* boundingRect = nullptr) {
+        drawText(QRect(x, y, w, h), flags, text, boundingRect);
+    }
     void drawPixmap(int, int, const RawPixmap&) {}
     void drawPixmap(const QRect&, const RawPixmap&) {}
     void drawImage(int, int, const QImage&) {}
-    void save() {}
-    void restore() {}
+};
+
+struct QFontMetrics {
+    QFontMetrics(const QFont&) {}
+    int width(const QString& s) const {
+        if (QPainter::active_backend) {
+            return static_cast<int>(QPainter::active_backend->measure_text(s.toStdWString()) / QPainter::active_dpi_scale);
+        }
+        return static_cast<int>(s.size()) * 8;
+    }
+    int horizontalAdvance(const QString& s) const { return width(s); }
+    int height() const {
+        if (QPainter::active_backend) {
+            return static_cast<int>(QPainter::active_backend->font_height() / QPainter::active_dpi_scale);
+        }
+        return 14;
+    }
+    QRect boundingRect(const QString& s) const { return QRect(0, 0, width(s), height()); }
 };
 
 class QAction : public QObject {

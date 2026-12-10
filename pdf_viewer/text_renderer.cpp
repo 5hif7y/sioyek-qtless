@@ -286,6 +286,16 @@ void TextRenderer::draw_text(const std::wstring& text, float x, float y,
                              int viewport_width, int viewport_height) {
     if (text.empty() || viewport_width <= 0 || viewport_height <= 0) return;
 
+    GLboolean was_blend = glIsEnabled(GL_BLEND);
+    GLboolean was_depth = glIsEnabled(GL_DEPTH_TEST);
+    GLboolean was_cull = glIsEnabled(GL_CULL_FACE);
+    GLint prev_prog = 0;
+    GLint prev_vao = 0;
+    GLint prev_tex = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_DEPTH_TEST);
@@ -338,9 +348,12 @@ void TextRenderer::draw_text(const std::wstring& text, float x, float y,
     }
 
     glBindBuffer(GL_ARRAY_BUFFER, 0);
-    glBindVertexArray(0);
-    glBindTexture(GL_TEXTURE_2D, 0);
-    glUseProgram(0);
+    glBindVertexArray(static_cast<GLuint>(prev_vao));
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex));
+    glUseProgram(static_cast<GLuint>(prev_prog));
+    if (!was_blend) glDisable(GL_BLEND);
+    if (was_depth) glEnable(GL_DEPTH_TEST);
+    if (was_cull) glEnable(GL_CULL_FACE);
 }
 
 void TextRenderer::draw_text_utf8(const std::string& text, float x, float y,
@@ -353,6 +366,14 @@ void TextRenderer::draw_rect(float x, float y, float w, float h,
                              float r, float g, float b, float a,
                              int viewport_width, int viewport_height) {
     if (viewport_width <= 0 || viewport_height <= 0) return;
+
+    GLboolean was_blend = glIsEnabled(GL_BLEND);
+    GLboolean was_depth = glIsEnabled(GL_DEPTH_TEST);
+    GLboolean was_cull = glIsEnabled(GL_CULL_FACE);
+    GLint prev_prog = 0;
+    GLint prev_vao = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
 
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -385,6 +406,9 @@ void TextRenderer::draw_rect(float x, float y, float w, float h,
     glDrawArrays(GL_TRIANGLES, 0, 6);
 
     glBindBuffer(GL_ARRAY_BUFFER, 0);
-    glBindVertexArray(0);
-    glUseProgram(0);
+    glBindVertexArray(static_cast<GLuint>(prev_vao));
+    glUseProgram(static_cast<GLuint>(prev_prog));
+    if (!was_blend) glDisable(GL_BLEND);
+    if (was_depth) glEnable(GL_DEPTH_TEST);
+    if (was_cull) glEnable(GL_CULL_FACE);
 }

@@ -52,22 +52,48 @@ int OpenWithApplication::exec() {
         gl_widget->resize_gl(sdl_win.get_drawable_width(), sdl_win.get_drawable_height());
     }
 
-    // Initialize native FreeType2 text renderer and bipartite status bar
+    // Initialize native FreeType2 text renderer, QPainter overlay backend, and status bar
     TextRenderer text_renderer;
     int bar_font_size = (STATUS_BAR_FONT_SIZE > 0) ? STATUS_BAR_FONT_SIZE
                         : ((FONT_SIZE > 0) ? FONT_SIZE : 16);
     bool text_ready = text_renderer.init("", bar_font_size);
+
+    struct TextRendererPainterBackend : public QPainterBackend {
+        TextRenderer* tr;
+        explicit TextRendererPainterBackend(TextRenderer* t) : tr(t) {}
+        void draw_rect(float x, float y, float w, float h,
+                       float r, float g, float b, float a,
+                       int vw, int vh) override {
+            tr->draw_rect(x, y, w, h, r, g, b, a, vw, vh);
+        }
+        void draw_text(const std::wstring& text, float x, float y,
+                       float r, float g, float b, float a,
+                       int vw, int vh) override {
+            tr->draw_text(text, x, y, r, g, b, a, vw, vh);
+        }
+        float measure_text(const std::wstring& text) override {
+            return tr->get_text_width(text);
+        }
+        int font_height() const override { return tr->get_font_height(); }
+        int font_ascent() const override { return tr->get_font_ascent(); }
+    } painter_backend(&text_renderer);
+
     StatusBar status_bar;
     status_bar.set_colors(STATUS_BAR_COLOR[0], STATUS_BAR_COLOR[1], STATUS_BAR_COLOR[2], 0.95f,
                           STATUS_BAR_TEXT_COLOR[0], STATUS_BAR_TEXT_COLOR[1], STATUS_BAR_TEXT_COLOR[2], 1.0f);
 
     auto render_frame = [&]() {
         if (!gl_widget) return;
+        int dw = sdl_win.get_drawable_width();
+        int dh = sdl_win.get_drawable_height();
+        float dpi = sdl_win.get_dpi_scale();
+        main_widget->dpi_scale = dpi;
+        gl_widget->dpi_scale = dpi;
+        QPainter::set_active_backend(text_ready ? &painter_backend : nullptr, dw, dh, dpi);
+
         gl_widget->paint_gl();
 
         if (text_ready) {
-            int dw = sdl_win.get_drawable_width();
-            int dh = sdl_win.get_drawable_height();
             glViewport(0, 0, dw, dh);
 
             // Render bottom bipartite status bar
@@ -410,6 +436,7 @@ int OpenWithApplication::exec() {
         main_widget->closeEvent(&close_ev);
     }
 
+    QPainter::set_active_backend(nullptr, 0, 0, 1.0f);
     QObject::process_deferred_deletes();
     QTimer::process_deferred_deletes();
     sdl_win.destroy();
