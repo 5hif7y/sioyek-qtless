@@ -353,7 +353,11 @@ build/*
 moc*
 
 # Linux and Mac build files
-Makefile
+*.d
+/sioyek
+/keys.config
+/prefs.config
+/shaders
 libs/*
 lib_debug/*
 lib_release/*

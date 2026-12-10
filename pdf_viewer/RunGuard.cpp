@@ -1,148 +1,240 @@
-#ifndef SIOYEK_ANDROID
-
 #include "RunGuard.h"
 
-#include <QCryptographicHash>
-#include <QtCore>
-#include <QTimer>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <cerrno>
+#include <cstring>
+#include <iostream>
+#include <vector>
+#include <algorithm>
 
-namespace
-{
-    QString generateKeyHash(const QString& key, const QString& salt)
-    {
-        QByteArray data;
-        data.append(key.toUtf8());
-        data.append(salt.toUtf8());
-        data = QCryptographicHash::hash(data, QCryptographicHash::Sha1).toHex();
-        return data;
-    }
+IpcSocket::IpcSocket(int f) : fd(f) {}
+
+IpcSocket::~IpcSocket() {
+    close();
 }
 
-RunGuard::RunGuard(const QString& key) : QObject{},
-key(key),
-memoryKey(generateKeyHash(key, "_sharedMemKey"))
-{
-    // By explicitly attaching it and then deleting it we make sure that the
-    // memory is deleted even after the process has crashed on Unix.
-    memory = new QSharedMemory{ memoryKey };
-    memory->attach();
-    delete memory;
-
-    // Guarantee process safe behaviour with a shared memory block.
-    memory = new QSharedMemory(memoryKey);
-
-    // Creates a shared memory segment then attaches to it with the given
-    // access mode and returns true.
-    // If a shared memory segment identified by the key already exists, the
-    // attach operation is not performed and false is returned.
-
-    //qDebug() << "Creating shared memory block...";
-    bool isPrimary = false;
-    if (memory->create(sizeof(quint64))) {
-        //qDebug() << "Shared memory created: this is the primary application.";
-        isPrimary = true;
-    }
-    else {
-        //qDebug() << "Shared memory already exists: this is a secondary application.";
-        //qDebug() << "Secondary application attaching to shared memory block...";
-        if (!memory->attach()) {
-            qCritical() << "Secondary application cannot attach to shared memory block.";
-            QCoreApplication::exit();
-        }
-        //qDebug() << "Secondary application successfully attached to shared memory block.";
-    }
-
-    memory->lock();
-    if (isPrimary) { // Start primary server.
-        //qDebug() << "Starting IPC server...";
-        QLocalServer::removeServer(key);
-        server = new QLocalServer;
-        server->setSocketOptions(QLocalServer::UserAccessOption);
-        if (server->listen(key)) {
-            //qDebug() << "IPC server started.";
-        }
-        else {
-            qCritical() << "Cannot start IPC server.";
-            QCoreApplication::exit();
-        }
-        QObject::connect(server, &QLocalServer::newConnection,
-            this, &RunGuard::onNewConnection);
-    }
-    memory->unlock();
+void IpcSocket::write(const std::string& data) {
+    write(data.c_str(), data.size());
 }
 
-RunGuard::~RunGuard()
-{
-    bool was_server = false;
-    memory->lock();
-    if (server) {
-        was_server = true;
-        server->close();
-        delete server;
-        server = nullptr;
-    }
-    memory->unlock();
-    if (was_server){
-        delete memory;
-    }
-}
-
-bool RunGuard::isPrimary()
-{
-    return server != nullptr;
-}
-
-bool RunGuard::isSecondary()
-{
-    return server == nullptr;
-}
-
-void RunGuard::onNewConnection()
-{
-    QLocalSocket* socket = server->nextPendingConnection();
-    QObject::connect(socket, &QLocalSocket::disconnected, this,
-        [this, socket]() {
-            if (on_delete) {
-                on_delete(socket);
+void IpcSocket::write(const char* data, size_t len) {
+    if (fd < 0 || !data || len == 0) return;
+    size_t total_sent = 0;
+    while (total_sent < len) {
+        ssize_t sent = ::send(fd, data + total_sent, len - total_sent, 0);
+        if (sent <= 0) {
+            if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                continue;
             }
-            socket->deleteLater();
+            break;
         }
-    );
-    QObject::connect(socket, &QLocalSocket::readyRead, this, [socket, this]() {
-        readMessage(socket);
-        });
+        total_sent += sent;
+    }
 }
 
-void RunGuard::readMessage(QLocalSocket* socket)
-{
-    QByteArray data = socket->readAll();
-    emit messageReceived(data, socket);
+std::string IpcSocket::read_all() {
+    if (fd < 0) return "";
+    std::string res;
+    char buffer[4096];
+    while (true) {
+        ssize_t bytes_read = ::recv(fd, buffer, sizeof(buffer), 0);
+        if (bytes_read > 0) {
+            res.append(buffer, bytes_read);
+        } else if (bytes_read == 0) {
+            break;
+        } else {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                break;
+            }
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+    }
+    return res;
 }
 
-std::string RunGuard::sendMessage(const QByteArray& message, bool wait)
-{
-    QLocalSocket socket;
-    socket.connectToServer(key, QLocalSocket::ReadWrite);
-    socket.waitForConnected();
-    if (socket.state() == QLocalSocket::ConnectedState) {
-        if (socket.state() == QLocalSocket::ConnectedState) {
-            socket.write(message);
-            if (socket.waitForBytesWritten()) {
-                if (wait) {
-                    socket.waitForReadyRead();
-                    std::string response = socket.readAll().toStdString();
-                    return response;
+void IpcSocket::close() {
+    if (fd >= 0) {
+        ::close(fd);
+        fd = -1;
+    }
+}
+
+void RunGuard::determine_socket_path() {
+    std::string safe_key = key;
+    if (safe_key.empty()) safe_key = "default";
+    for (char& c : safe_key) {
+        if (!isalnum((unsigned char)c) && c != '_' && c != '-') {
+            c = '_';
+        }
+    }
+
+    const char* runtime_dir = getenv("XDG_RUNTIME_DIR");
+    if (runtime_dir && runtime_dir[0] != '\0') {
+        socket_path = std::string(runtime_dir) + "/sioyek_" + safe_key + ".sock";
+    } else {
+        socket_path = "/tmp/sioyek_" + std::to_string(getuid()) + "_" + safe_key + ".sock";
+    }
+}
+
+RunGuard::RunGuard(const std::string& k) : key(k) {
+    determine_socket_path();
+
+    int test_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (test_fd >= 0) {
+        struct sockaddr_un addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sun_family = AF_UNIX;
+        strncpy(addr.sun_path, socket_path.c_str(), sizeof(addr.sun_path) - 1);
+
+        if (::connect(test_fd, (struct sockaddr*)&addr, sizeof(addr)) == 0) {
+            // Existing instance connected successfully
+            ::close(test_fd);
+            is_primary = false;
+            return;
+        }
+        ::close(test_fd);
+    }
+
+    // Stale socket or not running - unlink first
+    ::unlink(socket_path.c_str());
+
+    server_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (server_fd >= 0) {
+        int flags = fcntl(server_fd, F_GETFL, 0);
+        if (flags != -1) {
+            fcntl(server_fd, F_SETFL, flags | O_NONBLOCK);
+        }
+
+        struct sockaddr_un addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sun_family = AF_UNIX;
+        strncpy(addr.sun_path, socket_path.c_str(), sizeof(addr.sun_path) - 1);
+
+        if (::bind(server_fd, (struct sockaddr*)&addr, sizeof(addr)) == 0) {
+            if (::listen(server_fd, 16) == 0) {
+                is_primary = true;
+                return;
+            }
+        }
+        ::close(server_fd);
+        server_fd = -1;
+    }
+
+    is_primary = false;
+}
+
+RunGuard::~RunGuard() {
+    for (auto& sock : client_sockets) {
+        if (sock && sock->isOpen()) {
+            if (on_delete) on_delete(sock.get());
+            sock->close();
+        }
+    }
+    client_sockets.clear();
+
+    if (server_fd >= 0) {
+        ::close(server_fd);
+        server_fd = -1;
+    }
+
+    if (is_primary && !socket_path.empty()) {
+        ::unlink(socket_path.c_str());
+    }
+}
+
+std::string RunGuard::sendMessage(const std::string& message, bool wait) {
+    int client_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (client_fd < 0) return "";
+
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, socket_path.c_str(), sizeof(addr.sun_path) - 1);
+
+    if (::connect(client_fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
+        ::close(client_fd);
+        return "";
+    }
+
+    IpcSocket sock(client_fd);
+    sock.write(message);
+
+    std::string response;
+    if (wait) {
+        struct pollfd pfd;
+        pfd.fd = client_fd;
+        pfd.events = POLLIN;
+        int ret = ::poll(&pfd, 1, 5000); // 5 sec timeout
+        if (ret > 0 && (pfd.revents & POLLIN)) {
+            char buffer[4096];
+            ssize_t n = ::recv(client_fd, buffer, sizeof(buffer) - 1, 0);
+            if (n > 0) {
+                buffer[n] = '\0';
+                response = std::string(buffer, n);
+            }
+        }
+    }
+
+    sock.close();
+    return response;
+}
+
+void RunGuard::poll_events() {
+    if (!is_primary || server_fd < 0) return;
+
+    while (true) {
+        int client_fd = ::accept(server_fd, nullptr, nullptr);
+        if (client_fd < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+                break;
+            }
+            break;
+        }
+
+        // Set client socket to non-blocking
+        int flags = fcntl(client_fd, F_GETFL, 0);
+        if (flags != -1) {
+            fcntl(client_fd, F_SETFL, flags | O_NONBLOCK);
+        }
+
+        auto client_sock = std::make_shared<IpcSocket>(client_fd);
+        client_sockets.push_back(client_sock);
+
+        // Read available message
+        std::string message;
+        char buf[4096];
+        while (true) {
+            ssize_t n = ::recv(client_fd, buf, sizeof(buf), 0);
+            if (n > 0) {
+                message.append(buf, n);
+            } else {
+                break;
+            }
+        }
+
+        if (messageReceived) {
+            messageReceived(message, client_sock.get());
+        }
+    }
+
+    // Clean up closed sockets
+    client_sockets.erase(
+        std::remove_if(client_sockets.begin(), client_sockets.end(),
+            [this](const std::shared_ptr<IpcSocket>& s) {
+                if (!s || !s->isOpen()) {
+                    if (s && on_delete) on_delete(s.get());
+                    return true;
                 }
-                //qCritical() << "Secondary application sent message to IPC server.";
-            }
-        }
-    }
-    else {
-        qCritical() << "Secondary application cannot connect to IPC server.";
-        qCritical() << "Socket error: " << socket.error();
-        QCoreApplication::exit();
-    }
-    return "";
+                return false;
+            }),
+        client_sockets.end()
+    );
 }
-
-#endif // SIOYEK_ANDROID

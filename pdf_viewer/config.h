@@ -9,9 +9,6 @@
 #include <variant>
 #include <map>
 #include <functional>
-#include <qwidget.h>
-#include <qabstractitemmodel.h>
-
 #include "path.h"
 #include "coordinates.h"
 
@@ -49,7 +46,7 @@ struct UIRect {
 
 
     bool contains(NormalizedWindowPos window_pos);
-    QRect to_window(int window_width, int window_height);
+    WindowRect to_window(int window_width, int window_height);
 };
 
 struct FloatExtras {
@@ -87,8 +84,6 @@ struct Config {
     std::variant<FloatExtras, IntExtras, EmptyExtras> extras = EmptyExtras{};
     std::wstring default_value_string;
     bool is_auto = false;
-
-    //    QWidget* (*configurator_ui)(MainWidget* main_widget, void* location);
 
     void* get_value();
     void save_value_into_default();
@@ -135,16 +130,4 @@ public:
     bool deserialize_config(std::string config_name, std::wstring config_value);
     void restore_defaults_in_memory();
     std::vector<std::wstring> get_auto_config_names();
-};
-
-class ConfigModel : public QAbstractTableModel {
-
-private:
-    std::vector<Config>* configs;
-
-public:
-    explicit ConfigModel(std::vector<Config>* configs, QObject* parent = nullptr);
-    int rowCount(const QModelIndex& parent = QModelIndex()) const override;
-    int columnCount(const QModelIndex& parent = QModelIndex()) const override;
-    QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const;
 };

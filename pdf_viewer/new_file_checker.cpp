@@ -1,89 +1,58 @@
 #include "new_file_checker.h"
 #include "main_widget.h"
+#include <algorithm>
 
 extern std::wstring PAPERS_FOLDER_PATH;
 
-void NewFileChecker::get_dir_files_helper(QString parent_path, std::vector<QString>& paths) {
-
-    QDir parent(parent_path);
-    parent.setFilter(QDir::Files | QDir::NoSymLinks);
-    parent.setSorting(QDir::Time);
-    QFileInfoList list = parent.entryInfoList();
-
-    for (int i = 0; i < list.size(); i++) {
-        paths.push_back(list.at(i).absoluteFilePath());
+void NewFileChecker::get_dir_files_helper(const std::filesystem::path& parent_path, std::vector<std::wstring>& paths) {
+    std::error_code ec;
+    if (!std::filesystem::exists(parent_path, ec) || !std::filesystem::is_directory(parent_path, ec)) {
+        return;
     }
 
-    parent.setFilter(QDir::Dirs | QDir::NoSymLinks);
-    QFileInfoList dirlist = parent.entryInfoList();
-    for (auto dir : dirlist) {
-        if (dir.fileName() == "." || dir.fileName() == "..") {
-            continue;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(parent_path, std::filesystem::directory_options::skip_permission_denied, ec)) {
+        if (ec) continue;
+        if (entry.is_regular_file(ec)) {
+            paths.push_back(entry.path().wstring());
         }
-        get_dir_files_helper(dir.absoluteFilePath(), paths);
     }
-
 }
 
-std::vector<QString> NewFileChecker::get_dir_files() {
-
-    std::vector<QString> res;
-    get_dir_files_helper(path, res);
+std::vector<std::wstring> NewFileChecker::get_dir_files() {
+    std::vector<std::wstring> res;
+    if (!path.empty()) {
+        get_dir_files_helper(std::filesystem::path(path), res);
+    }
     return res;
 }
 
 void NewFileChecker::update_files() {
-    last_files.clear();
     last_files = get_dir_files();
 }
 
-QString NewFileChecker::get_lastest_new_file_path() {
+std::wstring NewFileChecker::get_lastest_new_file_path() {
     auto new_files = get_dir_files();
 
-    for (auto new_file : new_files) {
+    for (const auto& new_file : new_files) {
         bool found = false;
-
-        for (auto prev_file : last_files) {
+        for (const auto& prev_file : last_files) {
             if (prev_file == new_file) {
                 found = true;
                 break;
             }
         }
         if (!found) {
-            if (new_file.endsWith(".pdf")) {
+            std::filesystem::path p(new_file);
+            if (p.extension() == ".pdf" || p.extension() == L".pdf") {
                 return new_file;
             }
         }
     }
-    return "";
+    return L"";
 }
 
-void NewFileChecker::register_subdirectories(QString dirpath) {
-    paper_folder_watcher.addPath(dirpath);
-
-    QDir parent(dirpath);
-    parent.setFilter(QDir::Dirs | QDir::NoSymLinks);
-    QFileInfoList dirlist = parent.entryInfoList();
-    for (auto dir : dirlist) {
-        if (dir.fileName() == "." || dir.fileName() == "..") {
-            continue;
-        }
-        register_subdirectories(dir.absoluteFilePath());
-    }
-}
-
-NewFileChecker::NewFileChecker(std::wstring dirpath, MainWidget* main_widget) {
-
-    path = QString::fromStdWString(dirpath);
-    if (dirpath.size() > 0) {
+NewFileChecker::NewFileChecker(std::wstring dirpath, MainWidget* main_widget) : path(dirpath) {
+    if (!dirpath.empty()) {
         update_files();
-        register_subdirectories(QString::fromStdWString(PAPERS_FOLDER_PATH));
-        QObject::connect(&paper_folder_watcher, &QFileSystemWatcher::directoryChanged, [&, main_widget](const QString& path) {
-            auto new_path = get_lastest_new_file_path();
-            if (new_path.size() > 0) {
-                main_widget->on_new_paper_added(new_path.toStdWString());
-            }
-            update_files();
-            });
     }
 }

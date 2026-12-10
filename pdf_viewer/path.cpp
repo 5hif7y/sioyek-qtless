@@ -1,5 +1,4 @@
-#include <qdir.h>
-#include <qfileinfo.h>
+#include <filesystem>
 #include "path.h"
 #include "utils.h"
 
@@ -34,7 +33,7 @@ std::optional<std::wstring> Path::filename_no_ext() const
     std::optional<std::wstring> name_ = filename();
     if (name_) {
         std::wstring name = name_.value();
-        if (QString::fromStdWString(name).endsWith(".pdf")) {
+        if (name.size() >= 4 && name.compare(name.size() - 4, 4, L".pdf") == 0) {
             return name.substr(0, name.size() - 4);
         }
         else {
@@ -46,8 +45,8 @@ std::optional<std::wstring> Path::filename_no_ext() const
 
 Path Path::file_parent() const
 {
-    QFileInfo info(QString::fromStdWString(get_path()));
-    return Path(info.dir().absolutePath().toStdWString());
+    std::filesystem::path p(get_path());
+    return Path(p.parent_path().wstring());
 }
 
 std::wstring Path::get_path() const
@@ -66,7 +65,7 @@ std::wstring Path::get_path() const
 
     if (canon_path.size() == 0) return canon_path;
 
-#ifdef Q_OS_WIN
+#ifdef _WIN32
     return canon_path;
 #else
     if (canon_path[0] != '/') {
@@ -85,23 +84,20 @@ std::string Path::get_path_utf8() const
 
 void Path::create_directories()
 {
-    QDir().mkpath(QString::fromStdWString(canon_path));
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(canon_path), ec);
 }
-
-//std::wstring Path::add_redundant_dot() const
-//{
-//	std::wstring file_name = filename().value();
-//	return parent().get_path() + L"/./" + file_name;
-//}
 
 bool Path::dir_exists() const
 {
-    return QDir(QString::fromStdWString(canon_path)).exists();
+    std::error_code ec;
+    return std::filesystem::is_directory(std::filesystem::path(canon_path), ec);
 }
 
 bool Path::file_exists() const
 {
-    return QFile::exists(QString::fromStdWString(canon_path));
+    std::error_code ec;
+    return std::filesystem::exists(std::filesystem::path(canon_path), ec);
 }
 
 void Path::parts(std::vector<std::wstring>& res) const
@@ -116,31 +112,10 @@ std::wostream& operator<<(std::wostream& stream, const Path& path) {
 
 void copy_file(Path src, Path dst)
 {
-    QFile::copy(QString::fromStdWString(src.get_path()), QString::fromStdWString(dst.get_path()));
+    std::error_code ec;
+    std::filesystem::copy_file(
+        std::filesystem::path(src.get_path()),
+        std::filesystem::path(dst.get_path()),
+        std::filesystem::copy_options::overwrite_existing,
+        ec);
 }
-
-
-//Path add_redundant_dot_to_path(const Path& sane_path) {
-//
-//	std::wstring file_name = sane_path.filename();
-//
-////#ifdef Q_OS_WIN
-////	wchar_t separator = '\\';
-////#else
-////	wchar_t separator = '/';
-////#endif
-////
-////	std::vector<std::wstring> parts;
-////	split_path(sane_path, parts);
-////	std::wstring res = L"";
-////	for (int i = 0; i < parts.size(); i++) {
-////		res = concatenate_path(res, parts[i]);
-////	}
-//
-//	//QDir sane_path_dir(QString::fromStdWString(sane_path));
-//	//sane_path_dir.filenam
-//	//sane_path_dir.cdUp();
-//
-//	//return concatenate_path(concatenate_path(sane_path_dir.canonicalPath().toStdWString(), L"."), sa
-//	//return sane_path.parent_path() / "." / sane_path.filename();
-//}

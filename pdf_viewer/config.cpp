@@ -2,7 +2,7 @@
 #include "utils.h"
 #include <cassert>
 #include <map>
-#include <qdir.h>
+#include <filesystem>
 //#include <ui.h>
 
 int FONT_SIZE = -1;
@@ -316,7 +316,7 @@ bool MACOS_HIDE_TITLEBAR = false;
 
 std::wstring RULER_DISPLAY_MODE = L"underline";
 std::wstring EPUB_CSS = L"";
-QString EPUB_TEMPLATE = "p {\
+std::string EPUB_TEMPLATE = "p {\
 line-height: %{line_spacing}em!important;\
 }";
 
@@ -576,16 +576,16 @@ Config* ConfigManager::get_mut_config_with_name(std::wstring config_name) {
     return nullptr;
 }
 
-bool ensure_between_0_and_1(const QStringList& parts) {
-    bool ok = false;
-    for (int i = 0; i < parts.size(); i++) {
-        int val = parts.at(i).toFloat(&ok);
-        if (!ok) {
-            std::wcout << L"Error: invalid value for color component: " << parts.at(i).toStdWString() << "\n";
-            return false;
-        }
-        if (val < 0 || val > 1) {
-            std::wcout << L"Error: invalid value for color component (must be between 0 and 1): " << parts.at(i).toStdWString() << "\n";
+bool ensure_between_0_and_1(const std::vector<std::wstring>& parts) {
+    for (size_t i = 0; i < parts.size(); i++) {
+        try {
+            float val = std::stof(parts[i]);
+            if (val < 0.0f || val > 1.0f) {
+                std::wcout << L"Error: invalid value for color component (must be between 0 and 1): " << parts[i] << L"\n";
+                return false;
+            }
+        } catch (...) {
+            std::wcout << L"Error: invalid value for color component: " << parts[i] << L"\n";
             return false;
         }
     }
@@ -594,18 +594,21 @@ bool ensure_between_0_and_1(const QStringList& parts) {
 
 template <int N>
 bool colorn_validator(const std::wstring& str) {
-    QString qstr = QString::fromStdWString(str);
-    auto parts = qstr.trimmed().split(' ', Qt::SplitBehaviorFlags::SkipEmptyParts);
+    std::vector<std::wstring> parts;
+    std::wstringstream ss(str);
+    std::wstring part;
+    while (ss >> part) {
+        parts.push_back(part);
+    }
     if (parts.size() != N) {
         if (parts.size() == 1) {
-            if (parts.at(0).at(0) == '#') {
-                if (parts.at(0).size() == (1 + 2 * N)) {
+            if (parts[0].size() == (1 + 2 * N)) {
+                if (parts[0][0] == L'#') {
                     return true;
                 }
             }
-
         }
-        std::wcout << L"Error: required " << N << " values for color, but got " << parts.size() << "\n";
+        std::wcout << L"Error: required " << N << L" values for color, but got " << parts.size() << L"\n";
         return false;
     }
     if (!ensure_between_0_and_1(parts)) {
@@ -613,41 +616,20 @@ bool colorn_validator(const std::wstring& str) {
     }
     return true;
 }
-//bool color_3_validator(const std::wstring& str) {
-//	QString qstr = QString::fromStdWString(str);
-//	auto parts = qstr.trimmed().split(' ', Qt::SplitBehaviorFlags::SkipEmptyParts);
-//	if (parts.size() != 3) {
-//		std::wcout << L"Error: required 3 values for color, but got " << parts.size() << "\n";
-//		return false;
-//	}
-//	if (!ensure_between_0_and_1(parts)) {
-//		return false;
-//	}
-//	return true;
-//}
-//
-//bool color_4_validator(const std::wstring& str) {
-//	QString qstr = QString::fromStdWString(str);
-//	auto parts = qstr.trimmed().split(' ', Qt::SplitBehaviorFlags::SkipEmptyParts);
-//	if (parts.size() != 4) {
-//		std::wcout << L"Error: required 4 values for color, but got " << parts.size() << "\n";
-//		return false;
-//	}
-//	if (!ensure_between_0_and_1(parts)) {
-//		return false;
-//	}
-//	return true;
-//}
 
 bool bool_validator(const std::wstring& str) {
-    QString qstr = QString::fromStdWString(str);
-    auto parts = qstr.trimmed().split(' ', Qt::SplitBehaviorFlags::SkipEmptyParts);
+    std::vector<std::wstring> parts;
+    std::wstringstream ss(str);
+    std::wstring part;
+    while (ss >> part) {
+        parts.push_back(part);
+    }
     std::wstring msg = L"Bool values should be either 0 or 1, but got ";
     if (parts.size() != 1) {
         std::wcout << msg << str << L"\n";
         return false;
     }
-    if (parts.at(0).trimmed().toStdWString() == L"0" || parts.at(0).trimmed().toStdWString() == L"1") {
+    if (parts[0] == L"0" || parts[0] == L"1") {
         return true;
     }
     std::wcout << msg << str << L"\n";
@@ -1287,11 +1269,13 @@ void ConfigManager::deserialize_file(std::vector<std::string>* changed_config_na
             path = strip_string(path);
             if (path.size() > 0) {
                 if (path[0] == '.') {
-                    auto parent_dir = QDir(QString::fromStdWString(file_path.file_parent().get_path()));
-                    path = parent_dir.absoluteFilePath(QString::fromStdWString(path)).toStdWString();
+                    auto parent_dir = file_path.file_parent();
+                    path = std::filesystem::absolute(std::filesystem::path(parent_dir.get_path()) / path).wstring();
                 }
                 if (path[0] == '~') {
-                    path = QDir::homePath().toStdWString() + path.substr(1, path.size() - 1);
+                    const char* home = getenv("HOME");
+                    std::wstring home_ws = home ? utf8_decode(home) : L"";
+                    path = home_ws + path.substr(1);
                 }
 
                 deserialize_file(changed_config_names, path, true);
@@ -1307,12 +1291,12 @@ void ConfigManager::deserialize_file(std::vector<std::string>* changed_config_na
                 AdditionalKeymapData keymap_data;
                 keymap_data.file_name = file_path.get_path();
                 keymap_data.line_number = line_number;
-                keymap_data.keymap_string = QString::fromStdWString(config_value).trimmed().toStdWString();
+                keymap_data.keymap_string = strip_string(config_value);
                 ADDITIONAL_KEYMAPS.push_back(keymap_data);
             }
             else {
                 std::wstring new_command_name = config_value.substr(0, space_index);
-                if (new_command_name[0] == '_') {
+                if (new_command_name.size() > 0 && new_command_name[0] == '_') {
                     std::wstring command_value = config_value.substr(space_index + 1, config_value.size() - space_index - 1);
 
                     if (conf_name == L"new_command") {
@@ -1322,14 +1306,15 @@ void ConfigManager::deserialize_file(std::vector<std::string>* changed_config_na
                         ADDITIONAL_MACROS[new_command_name] = command_value;
                     }
                     if (conf_name == L"new_js_command" || conf_name == L"new_async_js_command") {
-                        QString qcommand_value = QString::fromStdWString(command_value);
-                        QStringList parts = qcommand_value.split("::");
-                        bool has_entry_point = parts.size() >= 2;
+                        size_t delim_pos = command_value.find(L"::");
+                        bool has_entry_point = (delim_pos != std::wstring::npos);
+                        std::wstring first_part = has_entry_point ? command_value.substr(0, delim_pos) : command_value;
+                        std::wstring last_part = has_entry_point ? command_value.substr(delim_pos + 2) : L"";
 
                         if (conf_name == L"new_js_command") {
                             if (has_entry_point) {
                                 ADDITIONAL_JAVASCRIPT_COMMANDS[new_command_name] = JsCommandInfo{
-                                    file_path.get_path(), parts.first().toStdWString(), parts.last().toStdWString()};
+                                    file_path.get_path(), first_part, last_part};
                             }
                             else {
                                 ADDITIONAL_JAVASCRIPT_COMMANDS[new_command_name] = JsCommandInfo{
@@ -1339,7 +1324,7 @@ void ConfigManager::deserialize_file(std::vector<std::string>* changed_config_na
                         if (conf_name == L"new_async_js_command") {
                             if (has_entry_point) {
                                 ADDITIONAL_ASYNC_JAVASCRIPT_COMMANDS[new_command_name] = JsCommandInfo{
-                                    file_path.get_path(), parts.first().toStdWString(), parts.last().toStdWString()};
+                                    file_path.get_path(), first_part, last_part};
                             }
                             else {
                                 ADDITIONAL_ASYNC_JAVASCRIPT_COMMANDS[new_command_name] = JsCommandInfo{
@@ -1458,87 +1443,7 @@ bool ConfigManager::deserialize_config(std::string config_name, std::wstring con
     return changed;
 }
 
-ConfigModel::ConfigModel(std::vector<Config>* configs, QObject* parent) : QAbstractTableModel(parent), configs(configs) {
-}
 
-int ConfigModel::rowCount(const QModelIndex& parent) const {
-    return configs->size();
-}
-
-int ConfigModel::columnCount(const QModelIndex& parent) const {
-    return 3;
-}
-QVariant ConfigModel::data(const QModelIndex& index, int role) const {
-    if (role == Qt::DisplayRole) {
-        int col = index.column();
-        int row = index.row();
-        if (col < 0 || row < 0) {
-            //return QAbstractTableModel::data(index, role);
-            return QVariant::fromValue(QString(""));
-        }
-
-        const Config* conf = &((*configs)[row]);
-        ConfigType config_type = conf->config_type;
-        std::wstring config_name = conf->name;
-        if (col == 0) {
-            return QVariant::fromValue(QString::fromStdWString(conf->get_type_string()));
-        }
-        if (col == 1) {
-            return QVariant::fromValue(QString::fromStdWString(config_name));
-        }
-        if (col == 2) {
-            //std::wstringstream config_serialized;
-            //conf->serialize(conf->value, config_serialized);
-            //QVariant::fromValue(QString::fromStdWString(config_serialized.str()));
-            if (config_type == ConfigType::Bool) {
-                return QVariant::fromValue(*(bool*)conf->value);
-            }
-
-            if (config_type == ConfigType::Float) {
-                QList<float> vals;
-                FloatExtras extras = std::get<FloatExtras>(conf->extras);
-                vals << *(float*)conf->value;
-                vals << extras.min_val << extras.max_val;
-                return QVariant::fromValue(vals);
-            }
-            if (config_type == ConfigType::Int) {
-                QList<int> vals;
-                IntExtras extras = std::get<IntExtras>(conf->extras);
-                vals << *(int*)conf->value;
-                vals << extras.min_val << extras.max_val;
-                return QVariant::fromValue(vals);
-            }
-
-            if ((config_type == ConfigType::String) || (config_type == ConfigType::Macro) || (config_type == ConfigType::FilePath) || (config_type == ConfigType::FolderPath)) {
-                //QColor::from
-                return QVariant::fromValue(QString::fromStdWString(*(std::wstring*)(conf->value)));
-            }
-            if (config_type == ConfigType::Color3) {
-                //QColor::from
-                int out_rgb[3];
-                convert_color3((float*)conf->value, out_rgb);
-                return QVariant::fromValue(QColor(out_rgb[0], out_rgb[1], out_rgb[2]));
-            }
-
-            if (config_type == ConfigType::Color4) {
-                //QColor::from
-                int out_rgb[4];
-                convert_color4((float*)conf->value, out_rgb);
-                return QVariant::fromValue(QColor(out_rgb[0], out_rgb[1], out_rgb[2], out_rgb[3]));
-            }
-
-            //if (config_type == ConfigType::String) {
-            //	//QColor::from
-            //	return QVariant::fromValue(QString::fromStdWString(*(std::wstring*)conf->value));
-            //}
-            return QVariant::fromValue(QString(""));
-        }
-
-        //conf->name
-
-    }
-    return QVariant::fromValue(QString(""));
-}
 
 void Config::save_value_into_default() {
     default_value_string = L"";
@@ -1574,14 +1479,15 @@ std::wstring Config::get_type_string() const{
     if (config_type == ConfigType::FVec2) return L"fvec2";
     if (config_type == ConfigType::EnableRectangle) return L"enablerectangle";
     if (config_type == ConfigType::Range) return L"range";
+    return L"";
 }
 
-QRect UIRect::to_window(int window_width, int window_height) {
+WindowRect UIRect::to_window(int window_width, int window_height) {
     int top_window = (int)(window_height * (top + 1) / 2.0f);
     int bottom_window = (int)(window_height * (bottom + 1) / 2.0f);
     int left_window = (int)(window_width * (left + 1) / 2.0f);
     int right_window = (int)(window_width * (right + 1) / 2.0f);
-    return QRect(left_window, top_window, right_window - left_window, bottom_window - top_window);
+    return WindowRect(WindowPos{left_window, top_window}, WindowPos{right_window, bottom_window});
 }
 
 std::wstring Config::get_current_string(){

@@ -272,7 +272,7 @@ public:
     void delete_intersecting_pixmaps(AbsoluteRect selection);
     void delete_intersecting_objects(AbsoluteRect selection);
     void get_selected_objects_with_indices(const std::vector<SelectedObjectIndex>& indices, std::vector<FreehandDrawing>& freehand_drawings, std::vector<PixmapDrawing>& pixmap_drawings);
-    void add_pixmap(QPixmap pixmap);
+    void add_pixmap(RawPixmap pixmap);
     AbsoluteRect get_bounding_box();
 
     const std::vector<FreehandDrawing>& get_all_drawings();

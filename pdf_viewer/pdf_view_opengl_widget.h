@@ -7,18 +7,8 @@
 #include <utility>
 #include <array>
 
-//#include <qopenglfunctions_3_1.h>
-#include <qopenglwidget.h>
-#include <qopenglextrafunctions.h>
-#include <qopenglfunctions.h>
-#include <qopengl.h>
-
-
-#ifndef SIOYEK_QT6
-#include <qdesktopwidget.h>
-#endif
-
-#include <qpainter.h>
+#include <epoxy/gl.h>
+#include "compat.h"
 
 //#include "document_view.h"
 #include "coordinates.h"
@@ -94,8 +84,7 @@ struct OpenGLSharedResources {
 };
 
 
-class PdfViewOpenGLWidget : public QOpenGLWidget, protected QOpenGLExtraFunctions {
-//class PdfViewOpenGLWidget : public QOpenGLWidget, protected QOpenGLFunctions_3_1 {
+class PdfViewOpenGLWidget : public QWidget {
 public:
 
     enum ColorPalette {
@@ -106,6 +95,9 @@ public:
     };
 
     ColorPalette get_current_color_mode();
+    void init_gl() { initializeGL(); }
+    void resize_gl(int w, int h) { resizeGL(w, h); }
+    void paint_gl() { paintGL(); }
 private:
     static OpenGLSharedResources shared_gl_objects;
 
@@ -175,13 +167,13 @@ private:
 
     GLuint LoadShaders(Path vertex_file_path_, Path fragment_file_path_);
 protected:
-    void initializeGL() override;
-    void resizeGL(int w, int h) override;
+    void initializeGL();
+    void resizeGL(int w, int h);
     void render_highlight_window(GLuint program, NormalizedWindowRect window_rect, int flags, int line_width_in_pixels=-1);
     void render_highlight_absolute(GLuint program, AbsoluteRect absolute_document_rect, int flags);
     void render_line_window(GLuint program, float vertical_pos, std::optional<NormalizedWindowRect> ruler_rect = {});
     void render_highlight_document(GLuint program, DocumentRect doc_rect, int flags=HRF_FILL | HRF_BORDER);
-    void paintGL() override;
+    void paintGL();
     void my_render(QPainter* painter);
     void render_scratchpad(QPainter* painter);
     void add_coordinates_for_window_point(DocumentView* dv, float window_x, float window_y, float r, int point_polygon_vertices, std::vector<float>& out_coordinates);
@@ -363,4 +355,5 @@ public:
     void set_highlighted_tags(std::vector<std::string> tags);
     bool is_tag_highlighted(const std::string& tag);
     void set_pending_portal_position(std::optional<AbsoluteRect> rect);
+    QImage grabFramebuffer() { return QImage(); }
 };

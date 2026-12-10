@@ -12,12 +12,10 @@
 #include <functional>
 #include <thread>
 #include <unordered_map>
-#include <map>
-
-#include <qobject.h>
-#include <qtimer.h>
+#include <chrono>
 
 #include "book.h"
+
 
 
 struct RenderRequest {
@@ -57,8 +55,7 @@ struct RenderResponse {
 
 bool operator==(const RenderRequest& lhs, const RenderRequest& rhs);
 
-class PdfRenderer : public QObject {
-    Q_OBJECT
+class PdfRenderer {
         // A pointer to the mupdf context to clone.
         // Since the context should only be used from the thread that initialized it,
         // we can not simply clone the context in the initializer because the initializer
@@ -89,7 +86,7 @@ class PdfRenderer : public QObject {
     std::mutex searching_mutex;
     std::vector<std::mutex> thread_rendering_mutex;
 
-    QTimer garbage_collect_timer;
+    uint64_t last_gc_time = 0;
 
     bool* should_quit_pointer = nullptr;
     bool are_documents_invalidated = false;
@@ -138,8 +135,10 @@ public:
     void debug();
     void set_num_cached_pages(int n_cached_pages);
 
-signals:
-    void render_advance();
-    void search_advance();
+    std::function<void()> render_advance;
+    std::function<void()> search_advance;
+    std::function<void()>& on_render_advance = render_advance;
+    std::function<void()>& on_search_advance = search_advance;
+    void check_garbage_collect();
 
 };

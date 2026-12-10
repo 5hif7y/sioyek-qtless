@@ -1,0 +1,49 @@
+# Maintainer: 5hif7y
+# Based on AUR sioyek-git by hrdl <git@hrdl.eu>
+#
+# Qt-free port of Sioyek (SDL2 + OpenGL + FreeType2).
+# Replaces Qt6 with pdf_viewer/compat.h over SDL2/OpenGL/FreeType2.
+# See docs/07_PLAN_MAESTRO_DE_PORTEO_Y_ROADMAP.md and docs/08_RIESGOS_Y_LIMITACIONES_DEL_PORTE.md.
+
+pkgname=sioyek-qtless-git
+pkgver=2.0.0.r1159.g0000000
+pkgrel=1
+pkgdesc="PDF viewer for research papers and technical books (Qt-free SDL2/OpenGL port)"
+arch=(x86_64)
+license=(GPL3)
+url="https://github.com/5hif7y/sioyek-qtless"
+depends=(libmupdf sdl2 libepoxy freetype2 sqlite zlib)
+makedepends=(cmake git)
+provides=(sioyek)
+conflicts=(sioyek sioyek-git)
+source=("sioyek-qtless::git+https://github.com/5hif7y/sioyek-qtless.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "sioyek-qtless"
+  printf "2.0.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+  cd "sioyek-qtless"
+
+  cmake -B build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr
+
+  # -j1 intentionally: main_widget.cpp (12k lines) and input.cpp require several
+  # GB of RAM per TU. Parallel builds trigger OOM on low-RAM machines without swap.
+  cmake --build build -j1
+}
+
+package() {
+  cd "sioyek-qtless"
+
+  DESTDIR="$pkgdir" cmake --install build
+
+  install -Dm644 tutorial.pdf -t "$pkgdir/usr/share/sioyek"
+  install -Dm644 -t "$pkgdir/etc/sioyek" pdf_viewer/keys.config pdf_viewer/prefs.config
+  install -Dm644 -t "$pkgdir/usr/share/man/man1" resources/sioyek.1
+  install -d "$pkgdir/usr/share/sioyek/shaders"
+  cp -r pdf_viewer/shaders/* "$pkgdir/usr/share/sioyek/shaders"
+}

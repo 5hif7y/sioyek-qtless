@@ -25,50 +25,7 @@
 #include <memory>
 #include <cctype>
 #include <cstdlib>
-#include <qpainterpath.h>
-#include <qabstractitemmodel.h>
-#include <qapplication.h>
-#include <qboxlayout.h>
-#include <qdatetime.h>
-#include <qfile.h>
-#include <qdrag.h>
-#include <qmenu.h>
-#include <QThread>
-
-#ifndef SIOYEK_QT6
-#include <qdesktopwidget.h>
-#endif
-
-#include <QKeyEvent>
-#include <qlabel.h>
-#include <qlineedit.h>
-#include <qlistview.h>
-#include <qopenglfunctions.h>
-#include <qpushbutton.h>
-#include <qsortfilterproxymodel.h>
-#include <qstringlistmodel.h>
-#include <qtextedit.h>
-#include <qtimer.h>
-#include <qtreeview.h>
-#include <qwindow.h>
-#include <qstandardpaths.h>
-#include <qprocess.h>
-#include <qguiapplication.h>
-#include <qmimedata.h>
-#include <qscreen.h>
-#include <QGestureEvent>
-#include <qjsonarray.h>
-#include <qjsonobject.h>
-#include <qlocalsocket.h>
-#include <qbytearray.h>
-#include <qscrollbar.h>
-#include <qtexttospeech.h>
-#include <qwidget.h>
-#include <qjsengine.h>
-#include <qqmlengine.h>
-#include <qtextdocumentfragment.h>
-#include <qmenubar.h>
-#include <qstylehints.h>
+#include "compat.h"
 
 #include <mupdf/fitz.h>
 
@@ -85,9 +42,7 @@
 #include "utf8.h"
 #include "synctex/synctex_parser.h"
 #include "path.h"
-#include "touchui/TouchMarkSelector.h"
 #include "checksum.h"
-#include "touchui/TouchSettings.h"
 
 #include "main_widget.h"
 
@@ -11296,7 +11251,7 @@ void MainWidget::ensure_player_state_(QString state) {
 QString MainWidget::get_rest_of_document_pages_text() {
     int page_number = main_document_view->get_vertical_line_page();
     last_pause_rest_of_document_page = page_number + 1;
-    return doc()->get_rest_of_document_pages_text(page_number + 1).left(100000);
+    return QString(doc()->get_rest_of_document_pages_text(page_number + 1)).left(100000);
 }
 
 void MainWidget::focus_on_character_offset_into_document(int character_offset_into_document) {
@@ -12050,7 +12005,7 @@ QString MainWidget::perform_network_request_with_headers(QString method, QString
         for (auto header : headers.keys()) {
             QString header_name = header;
             QString header_value = headers[header].toString();
-            req.setRawHeader(header.toUtf8(), headers[header].toString().toUtf8());
+            req.setRawHeader(header_name.toUtf8(), header_value.toUtf8());
         }
 
         req.setUrl(QUrl(url));

@@ -1,19 +1,5 @@
 #include "ui.h"
-#include <qfiledialog.h>
-
-#include <QItemSelectionModel>
-#include <QTapGesture>
-#include <main_widget.h>
-
-#include <QQuickView>
-#include <QQmlComponent>
-#include <QQuickItem>
-#include <QQmlEngine>
-#include <QQuickWidget>
-#include <QFile>
-#include "touchui/TouchSlider.h"
-#include "touchui/TouchConfigMenu.h"
-#include "touchui/TouchSettings.h"
+#include "main_widget.h"
 
 extern std::wstring DEFAULT_OPEN_FILE_PATH;
 extern float DARK_MODE_CONTRAST;

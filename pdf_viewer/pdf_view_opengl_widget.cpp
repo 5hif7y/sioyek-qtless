@@ -1,10 +1,7 @@
 #include <cmath>
 
-#include <qcolor.h>
-#include <QMouseEvent>
-#include <qapplication.h>
-#include <qdatetime.h>
-#include <qfile.h>
+#include <epoxy/gl.h>
+#include "compat.h"
 
 #include "pdf_view_opengl_widget.h"
 #include "path.h"
@@ -756,25 +753,13 @@ void PdfViewOpenGLWidget::paintGL() {
 }
 
 PdfViewOpenGLWidget::PdfViewOpenGLWidget(DocumentView* document_view, PdfRenderer* pdf_renderer, ConfigManager* config_manager, bool is_helper, QWidget* parent) :
-    QOpenGLWidget(parent),
+    QWidget(parent),
     document_view(document_view),
     pdf_renderer(pdf_renderer),
     config_manager(config_manager),
     is_helper(is_helper)
 {
     creation_time = QDateTime::currentDateTime();
-
-    QSurfaceFormat format;
-#ifdef SIOYEK_ANDROID
-    format.setVersion(3, 1);
-#else
-    format.setVersion(3, 3);
-#endif
-    //    format.setSwapBehavior(QSurfaceFormat::SwapBehavior::SingleBuffer);
-    //    format.setSwapInterval(0);
-    format.setSamples(4);
-    format.setProfile(QSurfaceFormat::CoreProfile);
-    this->setFormat(format);
 
     overview_half_width = OVERVIEW_SIZE[0];
     overview_half_height = OVERVIEW_SIZE[1];

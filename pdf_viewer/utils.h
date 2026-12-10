@@ -12,13 +12,7 @@
 #include <regex>
 #include <optional>
 #include <memory>
-#include <qcommandlineparser.h>
-
-#include <QKeyEvent>
-#include <qstandarditemmodel.h>
-#include <qpoint.h>
-#include <qjsonarray.h>
-#include <qtexttospeech.h>
+#include "simple_json.h"
 
 #include <mupdf/fitz.h>
 
@@ -67,7 +61,7 @@ std::string utf8_encode(const std::wstring& decoded_str);
 bool is_rtl(int c);
 std::wstring reverse_wstring(const std::wstring& inp);
 bool parse_search_command(const std::wstring& search_command, int* out_begin, int* out_end, std::wstring* search_text);
-QStandardItemModel* get_model_from_toc(const std::vector<TocNode*>& roots, const std::vector<std::wstring>& page_labels);
+// QStandardItemModel* get_model_from_toc(const std::vector<TocNode*>& roots, const std::vector<std::wstring>& page_labels);
 
 // given a tree of toc nodes and an array of indices, returns the node whose ith parent is indexed by the ith element
 // of the indices array. That is:
@@ -78,7 +72,7 @@ fz_stext_char* find_closest_char_to_document_point(const std::vector<fz_stext_ch
 fz_stext_line* find_closest_line_to_document_point(fz_stext_page* page, fz_point document_point, int* index);
 //void merge_selected_character_rects(const std::deque<fz_rect>& selected_character_rects, std::vector<fz_rect>& resulting_rects, bool touch_vertically = true);
 void split_key_string(std::wstring haystack, const std::wstring& needle, std::vector<std::wstring>& res);
-void run_command(std::wstring command, QStringList parameters, bool wait = true);
+void run_command(std::wstring command, const std::vector<std::wstring>& parameters, bool wait = true);
 
 std::wstring get_string_from_stext_block(fz_stext_block* block, bool handle_rtl=false);
 std::wstring get_string_from_stext_line(fz_stext_line* line, bool handle_rtl=false);
@@ -106,12 +100,11 @@ void find_regex_matches_in_stext_page(const std::vector<fz_stext_char*>& flat_ch
 bool is_string_numeric(const std::wstring& str);
 bool is_string_numeric_float(const std::wstring& str);
 void create_file_if_not_exists(const std::wstring& path);
-QByteArray serialize_string_array(const QStringList& string_list);
-QStringList deserialize_string_array(const QByteArray& byte_array);
+std::string serialize_string_array(const std::vector<std::string>& string_list);
+std::vector<std::string> deserialize_string_array(const std::string& byte_array);
 //Path add_redundant_dot_to_path(const Path& sane_path);
 bool should_reuse_instance(int argc, char** argv);
 bool should_new_instance(int argc, char** argv);
-QCommandLineParser* get_command_line_parser();
 std::wstring concatenate_path(const std::wstring& prefix, const std::wstring& suffix);
 std::wstring get_canonical_path(const std::wstring& path);
 void split_path(std::wstring path, std::vector<std::wstring>& res);
@@ -119,17 +112,16 @@ void split_path(std::wstring path, std::vector<std::wstring>& res);
 std::wstring add_redundant_dot_to_path(const std::wstring& path);
 float manhattan_distance(float x1, float y1, float x2, float y2);
 float manhattan_distance(fvec2 v1, fvec2 v2);
-QWidget* get_top_level_widget(QWidget* widget);
 std::wstring strip_string(std::wstring& input_string);
 //void index_generic(const std::vector<fz_stext_char*>& flat_chars, int page_number, std::vector<IndexedData>& indices);
 void index_generic(const std::vector<fz_stext_char*>& flat_chars, int page_number, std::vector<IndexedData>& indices);
 std::vector<std::wstring> split_whitespace(std::wstring const& input);
 float type_name_similarity_score(std::wstring name1, std::wstring name2);
 bool is_stext_page_rtl(fz_stext_page* stext_page);
-void check_for_updates(QWidget* parent, std::string current_version);
+void check_for_updates(void* parent, std::string current_version);
 char* get_argv_value(int argc, char** argv, std::string key);
-void split_root_file(QString path, QString& out_root, QString& out_partial);
-QString expand_home_dir(QString path);
+void split_root_file(std::string path, std::string& out_root, std::string& out_partial);
+std::string expand_home_dir(std::string path);
 std::vector<unsigned int> get_max_width_histogram_from_pixmap(fz_pixmap* pixmap);
 //std::vector<unsigned int> get_line_ends_from_histogram(std::vector<unsigned int> histogram);
 void get_line_begins_and_ends_from_histogram(std::vector<unsigned int> histogram, std::vector<unsigned int>& begins, std::vector<unsigned int>& ends);
@@ -148,7 +140,7 @@ int find_nth_larger_element_in_sorted_list(std::vector<T> sorted_list, T value, 
 
 }
 
-QString get_color_qml_string(float r, float g, float b);
+std::string get_color_qml_string(float r, float g, float b);
 void copy_file(std::wstring src_path, std::wstring dst_path);
 fz_quad quad_from_rect(fz_rect r);
 std::vector<fz_quad> quads_from_rects(const std::vector<fz_rect>& rects);
@@ -188,9 +180,9 @@ void parse_color(std::wstring color_string, float* out_color, int n_components);
 int get_status_bar_height();
 void flat_char_prism2(const std::vector<fz_stext_char*>& chars, int page, std::wstring& output_text, std::vector<int>& page_begin_indices);
 void flat_char_prism(const std::vector<fz_stext_char*>& chars, int page, std::wstring& output_text, std::vector<int>& pages, std::vector<PagelessDocumentRect>& rects);
-QString get_status_stylesheet(bool nofont = false, int font_size=-1);
-QString get_ui_stylesheet(bool nofont, int font_size=-1);
-QString get_selected_stylesheet(bool nofont = false);
+inline std::string get_status_stylesheet(bool nofont = false, int font_size=-1) { return ""; }
+inline std::string get_ui_stylesheet(bool nofont = false, int font_size=-1) { return ""; }
+inline std::string get_selected_stylesheet(bool nofont = false) { return ""; }
 
 template<int d1, int d2, int d3>
 void matmul(const float m1[], const float m2[], float result[]) {
@@ -206,21 +198,19 @@ void matmul(const float m1[], const float m2[], float result[]) {
 
 void convert_color3(const float* in_color, int* out_color);
 void convert_color4(const float* in_color, int* out_color);
-QColor convert_float3_to_qcolor(const float* floats);
-QColor convert_float4_to_qcolor(const float* floats);
 std::string get_aplph_tag(int n, int max_n);
 fz_document* open_document_with_file_name(fz_context* context, std::wstring file_name);
 
-QString get_list_item_stylesheet();
+inline std::string get_list_item_stylesheet() { return ""; }
 
 #ifdef SIOYEK_ANDROID
-QString android_file_name_from_uri(QString uri);
-void android_tts_say(QString text);
-void check_pending_intents(const QString workingDirPath);
+std::string android_file_name_from_uri(std::string uri);
+void android_tts_say(std::string text);
+void check_pending_intents(const std::string workingDirPath);
 void android_tts_pause();
 void android_tts_stop();
 void android_tts_set_rate(float rate);
-void android_tts_set_rest_of_document(QString rest);
+void android_tts_set_rest_of_document(std::string rest);
 #endif
 
 float dampen_velocity(float v, float dt);
@@ -235,15 +225,11 @@ T compute_average(std::vector<T> items) {
     return acc / items.size();
 }
 
-void convert_qcolor_to_float3(const QColor& color, float* out_floats);
-void convert_qcolor_to_float4(const QColor& color, float* out_floats);
 fz_irect get_index_irect(fz_rect original, int index, fz_matrix transform, int num_h_slices, int num_v_slices);
 fz_rect get_index_rect(fz_rect original, int index, int num_h_slices, int num_v_slices);
-QStandardItemModel* create_table_model(std::vector<std::wstring> lefts, std::vector<std::wstring> rights);
-QStandardItemModel* create_table_model(const std::vector<std::vector<std::wstring>> column_texts);
 
 #ifdef SIOYEK_ANDROID
-QString android_file_uri_from_content_uri(QString uri);
+std::string android_file_uri_from_content_uri(std::string uri);
 #endif
 
 char get_highlight_color_type(float color[3]);
@@ -257,9 +243,9 @@ std::vector<DocumentRect> find_expanding_rect_word(bool before, fz_stext_page* p
 std::optional<DocumentRect> find_shrinking_rect_word(bool before, fz_stext_page* page, DocumentRect page_rect);
 bool are_rects_same(fz_rect r1, fz_rect r2);
 
-QStringList extract_paper_data_from_json_response(QJsonValue json_object, const std::vector<QString>& path);
-QStringList extract_paper_string_from_json_response(QJsonObject json_object, std::wstring path);
-QString file_size_to_human_readable_string(int file_size);
+std::vector<std::string> extract_paper_data_from_json_response(const JsonValue& json_object, const std::vector<std::string>& path);
+std::vector<std::string> extract_paper_string_from_json_response(const JsonObject& json_object, std::wstring path);
+std::string file_size_to_human_readable_string(int file_size);
 
 std::wstring new_uuid();
 std::string new_uuid_utf8();
@@ -268,8 +254,8 @@ bool are_same(float f1, float f2);
 bool are_same(const FreehandDrawing& lhs, const FreehandDrawing& rhs);
 
 template<typename T>
-QJsonArray export_array(std::vector<T> objects, std::string checksum) {
-    QJsonArray res;
+JsonArray export_array(const std::vector<T>& objects, const std::string& checksum) {
+    JsonArray res;
 
     for (const T& obj : objects) {
         res.append(obj.to_json(checksum));
@@ -278,12 +264,12 @@ QJsonArray export_array(std::vector<T> objects, std::string checksum) {
 }
 
 template <typename T>
-std::vector<T> load_from_json_array(const QJsonArray& item_list) {
+std::vector<T> load_from_json_array(const JsonArray& item_list) {
 
     std::vector<T> res;
 
-    for (int i = 0; i < item_list.size(); i++) {
-        QJsonObject current_json_object = item_list.at(i).toObject();
+    for (size_t i = 0; i < item_list.size(); i++) {
+        JsonObject current_json_object = item_list.at(i).toObject();
         T current_object;
         current_object.from_json(current_json_object);
         res.push_back(current_object);
@@ -318,7 +304,7 @@ std::map<std::string, int> annotation_prism(std::vector<T>& file_annotations,
 
         else {
             int index = existing_annotation_ids[file_annotations[i].uuid];
-            if (existing_annotations[index].get_modification_datetime().msecsTo(file_annotations[i].get_modification_datetime()) > 1000) {
+            if (std::abs(difftime(file_annotations[i].get_modification_datetime(), existing_annotations[index].get_modification_datetime())) > 1.0) {
                 updated_annotations.push_back(&file_annotations[i]);
             }
         }
@@ -336,13 +322,13 @@ std::map<std::string, int> annotation_prism(std::vector<T>& file_annotations,
 PagelessDocumentRect get_range_rect_union(const std::vector<PagelessDocumentRect>& rects, int first_index, int last_index);
 std::wstring get_paper_name_from_reference_text(std::wstring reference_text);
 fz_rect get_first_page_size(fz_context* ctx, const std::wstring& document_path);
-QString get_direct_pdf_url_from_archive_url(QString url);
-QString get_original_url_from_archive_url(QString url);
+std::string get_direct_pdf_url_from_archive_url(std::string url);
+std::string get_original_url_from_archive_url(std::string url);
 bool does_paper_name_match_query(std::wstring query, std::wstring paper_name);
 bool is_dot_index_end_of_a_reference(const std::vector<DocumentCharacter>& flat_chars, int dot_index);
 std::wstring remove_et_al(std::wstring ref);
 void get_flat_chars_from_stext_page_for_bib_detection(fz_stext_page* stext_page, std::vector<DocumentCharacter>& flat_chars);
-QJsonObject rect_to_json(fz_rect rect);
+JsonObject rect_to_json(fz_rect rect);
 
 std::vector<SearchResult> search_text_with_index(const std::wstring& super_fast_search_index,
     const std::vector<int>& page_begin_indices,
@@ -367,7 +353,7 @@ std::vector<SearchResult> search_regex_with_index(const std::wstring& super_fast
 float rect_area(fz_rect rect);
 std::vector<std::wstring> get_path_unique_prefix(const std::vector<std::wstring>& paths);
 bool is_block_vertical(fz_stext_block* block);
-QString get_file_name_from_paper_name(QString paper_name);
+std::string get_file_name_from_paper_name(std::string paper_name);
 
 void rgb2hsv(float* rgb_color, float* hsv_color);
 void hsv2rgb(float* hsv_color, float* rgb_color);
@@ -441,92 +427,66 @@ bool is_bright(float color[3]);
 bool is_abbreviation(const std::wstring& txt);
 bool is_in(char c, std::vector<char> candidates);
 bool is_doc_valid(fz_context* ctx, std::string path);
-QString get_ui_font_face_name();
-QString get_status_font_face_name();
+std::string get_ui_font_face_name();
+std::string get_status_font_face_name();
 std::vector<fz_stext_char*> reorder_stext_line(fz_stext_line* line);
 std::vector<fz_stext_char*> reorder_mixed_stext_line(fz_stext_line* line);
-bool should_trigger_delete(QKeyEvent *key_event);
+
+struct SioyekKeyEvent {
+    int key = 0;
+    bool is_shift = false;
+    bool is_control = false;
+    bool is_alt = false;
+    bool is_meta = false;
+};
+
+bool should_trigger_delete(const SioyekKeyEvent* key_event);
 
 class TextToSpeechHandler {
 public:
-    virtual void set_rate(float rate) = 0;
-    virtual void say(QString text) = 0;
-    virtual void stop() = 0;
-    virtual void pause() = 0;
-    virtual bool is_pausable() = 0;
-    virtual bool is_word_by_word() = 0;
-    virtual void set_word_callback(std::function<void(int, int)>) = 0;
-    virtual void set_state_change_callback(std::function<void(QString)>) = 0;
-    virtual void set_external_state_change_callback(std::function<void(QString)>) = 0;
-    virtual void set_on_app_pause_callback(std::function<QString()>) = 0;
-    virtual void set_on_app_resume_callback(std::function<void(bool, bool, int)>) = 0;
+    virtual ~TextToSpeechHandler() = default;
+    virtual void set_rate(float rate) {}
+    virtual void say(std::string text) {}
+    virtual void stop() {}
+    virtual void pause() {}
+    virtual bool is_pausable() { return false; }
+    virtual bool is_word_by_word() { return false; }
+    virtual void set_word_callback(std::function<void(int, int)>) {}
+    virtual void set_state_change_callback(std::function<void(std::string)>) {}
+    virtual void set_external_state_change_callback(std::function<void(std::string)>) {}
+    virtual void set_on_app_pause_callback(std::function<std::string()>) {}
+    virtual void set_on_app_resume_callback(std::function<void(bool, bool, int)>) {}
 };
 
-class QtTextToSpeechHandler : public TextToSpeechHandler {
+class NullTextToSpeechHandler : public TextToSpeechHandler {
 public:
-    QTextToSpeech* tts;
-    std::optional<std::function<void(int, int)>> word_callback = {};
-    std::optional<std::function<void(QString)>> state_change_callback = {};
-
-    QtTextToSpeechHandler();
-
-    ~QtTextToSpeechHandler();
-
-    void say(QString text) override;
-
-    void stop() override;
-
-    void pause() override;
-
-    void set_rate(float rate);
-
-    bool is_pausable();
-
-    bool is_word_by_word();
-
-    virtual void set_word_callback(std::function<void(int, int)> callback);
-
-    virtual void set_state_change_callback(std::function<void(QString)> callback);
-    virtual void set_external_state_change_callback(std::function<void(QString)> callback);
-    virtual void set_on_app_pause_callback(std::function<QString()>);
-    virtual void set_on_app_resume_callback(std::function<void(bool, bool, int)>);
+    NullTextToSpeechHandler() = default;
+    ~NullTextToSpeechHandler() override = default;
 };
-
 
 #ifdef SIOYEK_ANDROID
 class AndroidTextToSpeechHandler : public TextToSpeechHandler {
 public:
-    // std::optional<std::function<void(int, int)>> word_callback = {};
-    // std::optional<std::function<void(QString)>> state_change_callback = {};
-
     AndroidTextToSpeechHandler();
-
-    void say(QString text) override;
-
+    void say(std::string text) override;
     void stop() override;
-
     void pause() override;
-
     void set_rate(float rate);
-
     bool is_pausable();
-
     bool is_word_by_word();
-
     void set_word_callback(std::function<void(int, int)> callback);
-
-    void set_state_change_callback(std::function<void(QString)> callback);
-    void set_external_state_change_callback(std::function<void(QString)> callback);
-    virtual void set_on_app_pause_callback(std::function<QString()>);
+    void set_state_change_callback(std::function<void(std::string)> callback);
+    void set_external_state_change_callback(std::function<void(std::string)> callback);
+    virtual void set_on_app_pause_callback(std::function<std::string()>);
     virtual void set_on_app_resume_callback(std::function<void(bool, bool, int)>);
 };
 #endif
 
 std::wstring get_path_extras_file_name(const std::wstring& path);
-QString translate_key_mapping_to_macos(QString mapping);
+std::string translate_key_mapping_to_macos(std::string mapping);
 
-bool is_platform_meta_pressed(QKeyEvent* kevent);
-bool is_platform_control_pressed(QKeyEvent* kevent);
+bool is_platform_meta_pressed(const SioyekKeyEvent* kevent);
+bool is_platform_control_pressed(const SioyekKeyEvent* kevent);
 std::vector<std::wstring> get_last_opened_file_name();
 struct WindowState {
     std::string geometry_hex;

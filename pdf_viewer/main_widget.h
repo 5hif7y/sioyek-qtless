@@ -10,10 +10,10 @@
 #include <deque>
 #include <mutex>
 
-#include <qnetworkaccessmanager.h>
-#include <qquickwidget.h>
-#include <qjsondocument.h>
-#include <qmainwindow.h>
+#include "compat.h"
+#ifndef Q_INVOKABLE
+#define Q_INVOKABLE
+#endif
 
 #include "book.h"
 #include "input.h"
@@ -23,10 +23,8 @@ extern float VERTICAL_MOVE_AMOUNT;
 extern float HORIZONTAL_MOVE_AMOUNT;
 
 class SelectionIndicator;
-class QLocalSocket;
 class QLineEdit;
 class QTextEdit;
-class QTimer;
 class QDragEvent;
 class QDropEvent;
 class QScrollBar;
@@ -148,12 +146,7 @@ enum class PaperDownloadFinishedAction {
 // if we inherit from QWidget there are problems on high refresh rate smartphone displays
 struct WindowState;
 
-#ifdef SIOYEK_ANDROID
-class MainWidget : public QQuickWidget {
-#else
 class MainWidget : public QMainWindow {
-#endif
-    Q_OBJECT
 public:
     static MainWidget* create_restored_window(MainWidget* sibling, const WindowState& state);
     fz_context* mupdf_context = nullptr;
@@ -168,6 +161,14 @@ public:
     QWidget* central_widget = nullptr;
     QMenuBar* menu_bar = nullptr;
     int window_id;
+    int width() const { return widget_width; }
+    int height() const { return widget_height; }
+    void close() { if (should_quit) *should_quit = true; }
+    void resize(int w, int h) { widget_width = w; widget_height = h; }
+    void move(int x, int y) {}
+    QPoint mapFromGlobal(const QPoint& p) const { return p; }
+    QPoint cursor_pos() const { return QPoint(0, 0); }
+    void render(RawPixmap* pixmap, const QPoint& = QPoint(), const QRegion& = QRegion()) {}
 
     TextToSpeechHandler* tts = nullptr;
     // is the TTS engine currently reading text?
@@ -815,27 +816,26 @@ protected:
     SearchButtons* get_search_buttons();
     HighlightButtons* get_highlight_buttons();
 
-
-
+public:
     void focusInEvent(QFocusEvent* ev);
-    void resizeEvent(QResizeEvent* resize_event) override;
-    void changeEvent(QEvent* event) override;
-    void mouseMoveEvent(QMouseEvent* mouse_event) override;
+    void resizeEvent(QResizeEvent* resize_event);
+    void changeEvent(QEvent* event);
+    void mouseMoveEvent(QMouseEvent* mouse_event);
 
     // we already handle drag and drop on macos elsewhere
 // #ifndef Q_OS_MACOS
-    void dragEnterEvent(QDragEnterEvent* e) override;
-    void dragMoveEvent(QDragMoveEvent* e) override;
-    void dropEvent(QDropEvent* event) override;
+    void dragEnterEvent(QDragEnterEvent* e);
+    void dragMoveEvent(QDragMoveEvent* e);
+    void dropEvent(QDropEvent* event);
 // #endif
 
-    void closeEvent(QCloseEvent* close_event) override;
-    void keyPressEvent(QKeyEvent* kevent) override;
-    void keyReleaseEvent(QKeyEvent* kevent) override;
-    void mouseReleaseEvent(QMouseEvent* mevent) override;
-    void mousePressEvent(QMouseEvent* mevent) override;
-    void mouseDoubleClickEvent(QMouseEvent* mevent) override;
-    void wheelEvent(QWheelEvent* wevent) override;
+    void closeEvent(QCloseEvent* close_event);
+    void keyPressEvent(QKeyEvent* kevent);
+    void keyReleaseEvent(QKeyEvent* kevent);
+    void mouseReleaseEvent(QMouseEvent* mevent);
+    void mousePressEvent(QMouseEvent* mevent);
+    void mouseDoubleClickEvent(QMouseEvent* mevent);
+    void wheelEvent(QWheelEvent* wevent);
     bool event(QEvent* event);
 
 public:
@@ -969,6 +969,7 @@ public:
     void import_json(std::wstring json_file_path);
     bool does_current_widget_consume_quicktap_event();
     bool is_moving_annotations();
+    PdfViewOpenGLWidget* get_opengl_widget() const { return opengl_widget; }
     PdfViewOpenGLWidget* helper_opengl_widget();
     DocumentView* helper_document_view();
     void initialize_helper();

@@ -1,0 +1,2748 @@
+#pragma once
+
+#include <string>
+#include <vector>
+#include <unordered_map>
+#include <map>
+#include <chrono>
+#include <iostream>
+#include <cwctype>
+#include <algorithm>
+#include <cstdint>
+#include <fstream>
+#include <filesystem>
+#include <unistd.h>
+#include <SDL2/SDL.h>
+
+#include "utf8.h"
+#include "simple_json.h"
+#include "generic_value.h"
+#include "RunGuard.h"
+
+struct RawPixmap;
+
+#ifndef SIOYEK_QT6
+#define SIOYEK_QT6 1
+#endif
+
+// The platform macros that Qt would define. main.cpp selects its path setup
+// with #ifdef Q_OS_LINUX, so without this the whole Linux branch -- including
+// LINUX_STANDARD_PATHS -- is dead code and the app looks for its shaders and
+// configuration next to the binary instead of in /usr/share/sioyek and /etc/sioyek.
+#if defined(__linux__) && !defined(Q_OS_LINUX)
+#define Q_OS_LINUX 1
+#endif
+
+using qint64 = int64_t;
+using qreal = double;
+
+template<typename T, typename U>
+auto qMax(const T& a, const U& b) { return std::max<std::common_type_t<T, U>>(a, b); }
+template<typename T, typename U>
+auto qMin(const T& a, const U& b) { return std::min<std::common_type_t<T, U>>(a, b); }
+
+#ifndef QT_VERSION_CHECK
+#define QT_VERSION_CHECK(major, minor, patch) ((major<<16)|(minor<<8)|(patch))
+#endif
+#ifndef QT_VERSION
+#define QT_VERSION QT_VERSION_CHECK(6, 6, 0)
+#endif
+#ifndef Q_OBJECT
+#define Q_OBJECT
+#endif
+#ifndef Q_INVOKABLE
+#define Q_INVOKABLE
+#endif
+#ifndef slots
+#define slots
+#endif
+#ifndef signals
+#define signals public
+#endif
+#ifndef emit
+#define emit
+#endif
+
+using quintptr = uintptr_t;
+
+template<typename T>
+using QVector = std::vector<T>;
+
+// Forward compatibility types replacing Qt
+struct QChar {
+    wchar_t c = 0;
+    QChar() = default;
+    QChar(char ch) : c(static_cast<unsigned char>(ch)) {}
+    QChar(wchar_t wch) : c(wch) {}
+    QChar(int i) : c(static_cast<wchar_t>(i)) {}
+    operator wchar_t() const { return c; }
+    wchar_t unicode() const { return c; }
+    bool isSpace() const { return std::iswspace(c); }
+    bool isLetterOrNumber() const { return std::iswalnum(c); }
+    bool isDigit() const { return std::iswdigit(c); }
+};
+
+class QStringList;
+class QRegularExpression;
+
+class QString {
+    std::wstring d;
+public:
+    QString() = default;
+    QString(const QString&) = default;
+    QString(QString&&) = default;
+    QString& operator=(const QString&) = default;
+    QString& operator=(QString&&) = default;
+    QString(const char* s) { if (s) d = utf8_decode(s); }
+    QString(const std::string& s) : d(utf8_decode(s)) {}
+    QString(const wchar_t* s) { if (s) d = s; }
+    QString(const std::wstring& s) : d(s) {}
+    QString(QChar qc) : d(1, qc.c) {}
+
+    static QString fromStdString(const std::string& s) { return QString(s); }
+    static QString fromStdWString(const std::wstring& s) { return QString(s); }
+    static QString fromUtf8(const QByteArray& ba) { return QString(ba.toStdString()); }
+    static QString fromUtf8(const char* data, int size = -1) {
+        if (!data) return QString();
+        if (size < 0) return QString(data);
+        return QString(std::string(data, size));
+    }
+    static QString number(int n) { return QString(std::to_wstring(n)); }
+    static QString number(unsigned int n) { return QString(std::to_wstring(n)); }
+    static QString number(long n) { return QString(std::to_wstring(n)); }
+    static QString number(unsigned long n) { return QString(std::to_wstring(n)); }
+    static QString number(long long n) { return QString(std::to_wstring(n)); }
+    static QString number(unsigned long long n) { return QString(std::to_wstring(n)); }
+    static QString number(float n) { return QString(std::to_wstring(n)); }
+    static QString number(double n) { return QString(std::to_wstring(n)); }
+
+    std::string toStdString() const { return utf8_encode(d); }
+    std::wstring toStdWString() const { return d; }
+    QByteArray toUtf8() const { return QByteArray(utf8_encode(d)); }
+    operator std::string() const { return toStdString(); }
+    operator std::wstring() const { return toStdWString(); }
+    operator JsonValue() const { return JsonValue(toStdString()); }
+
+    int size() const { return static_cast<int>(d.size()); }
+    int length() const { return static_cast<int>(d.size()); }
+    bool isEmpty() const { return d.empty(); }
+    void clear() { d.clear(); }
+    void chop(int n) {
+        if (n >= (int)d.size()) d.clear();
+        else if (n > 0) d.resize(d.size() - n);
+    }
+
+    void push_back(QChar c) { d.push_back(c.c); }
+    void push_back(wchar_t c) { d.push_back(c); }
+    void push_back(char c) { d.push_back(static_cast<unsigned char>(c)); }
+
+    QChar operator[](int idx) const { return (idx >= 0 && idx < (int)d.size()) ? QChar(d[idx]) : QChar(0); }
+    QChar at(int idx) const { return operator[](idx); }
+
+    int indexOf(QChar c, int from = 0) const {
+        auto pos = d.find(c.c, from);
+        return pos == std::wstring::npos ? -1 : static_cast<int>(pos);
+    }
+    int indexOf(const QString& sub, int from = 0) const {
+        auto pos = d.find(sub.d, from);
+        return pos == std::wstring::npos ? -1 : static_cast<int>(pos);
+    }
+    int indexOf(const QRegularExpression& rx, int from = 0) const;
+
+    int lastIndexOf(QChar c, int from = -1) const {
+        auto pos = d.rfind(c.c, from == -1 ? std::wstring::npos : from);
+        return pos == std::wstring::npos ? -1 : static_cast<int>(pos);
+    }
+    int lastIndexOf(const QString& sub, int from = -1) const {
+        auto pos = d.rfind(sub.d, from == -1 ? std::wstring::npos : from);
+        return pos == std::wstring::npos ? -1 : static_cast<int>(pos);
+    }
+    int lastIndexOf(const QRegularExpression& rx, int from = -1) const;
+
+    bool contains(const QString& s) const { return indexOf(s) != -1; }
+    bool contains(const QRegularExpression& rx) const;
+
+    QString mid(int position, int n = -1) const {
+        if (position < 0 || position >= (int)d.size()) return QString();
+        if (n < 0) return QString(d.substr(position));
+        return QString(d.substr(position, n));
+    }
+
+    QString left(int n) const { return mid(0, n); }
+    QString right(int n) const {
+        if (n <= 0) return QString();
+        if (n >= (int)d.size()) return *this;
+        return QString(d.substr(d.size() - n));
+    }
+
+    bool startsWith(const QString& s) const {
+        if (s.size() > size()) return false;
+        return d.compare(0, s.size(), s.d) == 0;
+    }
+    bool endsWith(const QString& s) const {
+        if (s.size() > size()) return false;
+        return d.compare(size() - s.size(), s.size(), s.d) == 0;
+    }
+    bool endsWith(const char* s) const {
+        return endsWith(QString(s));
+    }
+
+    QString& replace(const QString& before, const QString& after) {
+        std::wstring b = before.toStdWString();
+        std::wstring a = after.toStdWString();
+        if (b.empty()) return *this;
+        size_t pos = 0;
+        while ((pos = d.find(b, pos)) != std::wstring::npos) {
+            d.replace(pos, b.length(), a);
+            pos += a.length();
+        }
+        return *this;
+    }
+    QString& replace(const char* before, const char* after) {
+        return replace(QString(before), QString(after));
+    }
+    QString& replace(const char* before, const QString& after) {
+        return replace(QString(before), after);
+    }
+    QString& replace(const QString& before, const char* after) {
+        return replace(before, QString(after));
+    }
+    QString& replace(const QString& before, int val) {
+        return replace(before, QString::number(val));
+    }
+    QString& replace(const char* before, int val) {
+        return replace(QString(before), QString::number(val));
+    }
+    QString& replace(const char* before, double val) {
+        return replace(QString(before), QString::number(val));
+    }
+
+    template<typename T, typename... Args>
+    QString arg(T&& first, Args&&... rest) const {
+        return *this;
+    }
+
+    QString trimmed() const {
+        int start = 0;
+        while (start < (int)d.size() && std::iswspace(d[start])) start++;
+        int end = (int)d.size() - 1;
+        while (end >= start && std::iswspace(d[end])) end--;
+        return (start <= end) ? QString(d.substr(start, end - start + 1)) : QString();
+    }
+
+    int toInt(bool* ok = nullptr) const {
+        try {
+            size_t idx = 0;
+            int v = std::stoi(d, &idx);
+            if (ok) *ok = (idx == d.size());
+            return v;
+        } catch (...) {
+            if (ok) *ok = false;
+            return 0;
+        }
+    }
+
+    float toFloat(bool* ok = nullptr) const {
+        try {
+            size_t idx = 0;
+            float v = std::stof(d, &idx);
+            if (ok) *ok = (idx == d.size());
+            return v;
+        } catch (...) {
+            if (ok) *ok = false;
+            return 0.0f;
+        }
+    }
+
+    double toDouble(bool* ok = nullptr) const {
+        try {
+            size_t idx = 0;
+            double v = std::stod(d, &idx);
+            if (ok) *ok = (idx == d.size());
+            return v;
+        } catch (...) {
+            if (ok) *ok = false;
+            return 0.0;
+        }
+    }
+
+    QString toLower() const {
+        std::wstring res = d;
+        for (auto& ch : res) ch = std::towlower(ch);
+        return QString(res);
+    }
+
+    QString toUpper() const {
+        std::wstring res = d;
+        for (auto& ch : res) ch = std::towupper(ch);
+        return QString(res);
+    }
+
+    QStringList split(QChar sep) const;
+    QStringList split(const QString& sep) const;
+    QStringList split(const char* sep) const;
+    QStringList split(const QRegularExpression& rx, int behavior = 0) const;
+
+    bool operator==(const QString& o) const { return d == o.d; }
+    bool operator!=(const QString& o) const { return d != o.d; }
+    bool operator<(const QString& o) const { return d < o.d; }
+    QString operator+(const QString& o) const { return QString(d + o.d); }
+    QString& operator+=(const QString& o) { d += o.d; return *this; }
+    QString& operator+=(QChar c) { d += c.c; return *this; }
+    QString& operator+=(char c) { d += static_cast<unsigned char>(c); return *this; }
+};
+
+inline QString operator+(const char* lhs, const QString& rhs) {
+    return QString(lhs) + rhs;
+}
+inline QString operator+(const QString& lhs, const char* rhs) {
+    return lhs + QString(rhs);
+}
+inline QString operator+(char lhs, const QString& rhs) {
+    return QString(QChar(lhs)) + rhs;
+}
+inline QString operator+(const QString& lhs, char rhs) {
+    return lhs + QString(QChar(rhs));
+}
+inline QString operator+(const QString& lhs, QChar rhs) {
+    return lhs + QString(rhs);
+}
+inline QString operator+(QChar lhs, const QString& rhs) {
+    return QString(lhs) + rhs;
+}
+
+class QStringList : public std::vector<QString> {
+public:
+    using std::vector<QString>::vector;
+    QStringList() = default;
+    QStringList(const std::vector<std::string>& vec) {
+        for (const auto& s : vec) push_back(QString::fromStdString(s));
+    }
+    QStringList(const std::vector<std::wstring>& vec) {
+        for (const auto& s : vec) push_back(QString::fromStdWString(s));
+    }
+    template<typename T>
+    static QStringList fromVector(const std::vector<T>& vec) {
+        QStringList res;
+        for (const auto& item : vec) res.push_back(QString(item));
+        return res;
+    }
+    QStringList sliced(int start) const {
+        if (start >= (int)size()) return QStringList();
+        return QStringList(begin() + start, end());
+    }
+    int size() const { return static_cast<int>(std::vector<QString>::size()); }
+    const QString& at(int idx) const { return (*this)[idx]; }
+    QString& at(int idx) { return (*this)[idx]; }
+    void append(const QString& s) { push_back(s); }
+    QStringList& operator<<(const QString& s) & {
+        push_back(s);
+        return *this;
+    }
+    QStringList&& operator<<(const QString& s) && {
+        push_back(s);
+        return std::move(*this);
+    }
+    bool contains(const QString& s) const {
+        return std::find(begin(), end(), s) != end();
+    }
+    QString join(const QString& sep) const {
+        QString res;
+        for (size_t i = 0; i < size(); i++) {
+            if (i > 0) res += sep;
+            res += (*this)[i];
+        }
+        return res;
+    }
+    std::vector<std::string> toStdStringList() const {
+        std::vector<std::string> res;
+        for (const auto& s : *this) res.push_back(s.toStdString());
+        return res;
+    }
+    void pop_front() { if (!this->empty()) this->erase(this->begin()); }
+    void replace(size_t i, const QString& s) { if (i < this->size()) (*this)[i] = s; }
+    QString takeFirst() {
+        if (this->empty()) return QString();
+        QString s = this->front();
+        this->erase(this->begin());
+        return s;
+    }
+    QStringList mid(int pos, int len = -1) const {
+        QStringList res;
+        int sz = static_cast<int>(this->size());
+        if (pos >= sz) return res;
+        int end = (len < 0 || pos + len > sz) ? sz : pos + len;
+        for (int i = pos; i < end; ++i) res.push_back((*this)[i]);
+        return res;
+    }
+    int indexOf(const QString& s) const {
+        for (size_t i = 0; i < size(); ++i) {
+            if ((*this)[i] == s) return static_cast<int>(i);
+        }
+        return -1;
+    }
+    operator std::vector<std::string>() const {
+        return toStdStringList();
+    }
+    operator std::vector<std::wstring>() const {
+        std::vector<std::wstring> res;
+        for (const auto& s : *this) res.push_back(s.toStdWString());
+        return res;
+    }
+    const QString& first() const { static QString empty; return this->empty() ? empty : this->front(); }
+    QString& first() { static QString empty; return this->empty() ? empty : this->front(); }
+    const QString& back() const { static QString empty; return this->empty() ? empty : std::vector<QString>::back(); }
+    QString& back() { static QString empty; return this->empty() ? empty : std::vector<QString>::back(); }
+};
+
+inline QStringList QString::split(QChar sep) const {
+    QStringList res;
+    size_t start = 0;
+    while (start <= d.size()) {
+        auto next = d.find(sep.c, start);
+        if (next == std::wstring::npos) {
+            res.push_back(QString(d.substr(start)));
+            break;
+        }
+        res.push_back(QString(d.substr(start, next - start)));
+        start = next + 1;
+    }
+    return res;
+}
+
+inline QStringList QString::split(const QString& sep) const {
+    QStringList res;
+    if (sep.isEmpty()) { res.push_back(*this); return res; }
+    size_t start = 0;
+    while (start <= d.size()) {
+        auto next = d.find(sep.d, start);
+        if (next == std::wstring::npos) {
+            res.push_back(QString(d.substr(start)));
+            break;
+        }
+        res.push_back(QString(d.substr(start, next - start)));
+        start = next + sep.size();
+    }
+    return res;
+}
+
+inline QStringList QString::split(const char* sep) const {
+    return split(QString(sep));
+}
+
+class QRegularExpression {
+public:
+    std::string pat;
+    explicit QRegularExpression(const char* p = "") : pat(p ? p : "") {}
+    explicit QRegularExpression(const QString& p) : pat(p.toStdString()) {}
+    QString pattern() const { return QString::fromStdString(pat); }
+};
+
+inline QStringList QString::split(const QRegularExpression&, int) const {
+    QStringList res;
+    std::wistringstream iss(d);
+    std::wstring token;
+    while (iss >> token) {
+        res.push_back(QString::fromStdWString(token));
+    }
+    return res;
+}
+
+inline int QString::indexOf(const QRegularExpression& rx, int from) const {
+    if (from < 0) from = 0;
+    if (rx.pat == "\\s") {
+        for (int i = from; i < (int)d.size(); i++) {
+            if (std::iswspace(d[i])) return i;
+        }
+        return -1;
+    }
+    if (rx.pat == "\\S") {
+        for (int i = from; i < (int)d.size(); i++) {
+            if (!std::iswspace(d[i])) return i;
+        }
+        return -1;
+    }
+    return -1;
+}
+
+inline int QString::lastIndexOf(const QRegularExpression& rx, int from) const {
+    int start = (from < 0 || from >= (int)d.size()) ? ((int)d.size() - 1) : from;
+    if (rx.pat == "\\s") {
+        for (int i = start; i >= 0; i--) {
+            if (std::iswspace(d[i])) return i;
+        }
+        return -1;
+    }
+    if (rx.pat == "\\S") {
+        for (int i = start; i >= 0; i--) {
+            if (!std::iswspace(d[i])) return i;
+        }
+        return -1;
+    }
+    return -1;
+}
+
+inline bool QString::contains(const QRegularExpression& rx) const {
+    return indexOf(rx) != -1;
+}
+
+inline std::string operator+(const std::string& a, const QString& b) {
+    return a + b.toStdString();
+}
+
+struct QPointF {
+    float xp = 0.0f, yp = 0.0f;
+    QPointF() = default;
+    QPointF(float x, float y) : xp(x), yp(y) {}
+    float x() const { return xp; }
+    float y() const { return yp; }
+    QPointF& operator+=(const QPointF& o) { xp += o.xp; yp += o.yp; return *this; }
+    QPointF operator+(const QPointF& o) const { return QPointF(xp + o.xp, yp + o.yp); }
+    QPointF operator-(const QPointF& o) const { return QPointF(xp - o.xp, yp - o.yp); }
+    QPointF operator/(float f) const { return QPointF(xp / f, yp / f); }
+    QPointF operator/(size_t f) const { return QPointF(xp / static_cast<float>(f), yp / static_cast<float>(f)); }
+    QPointF operator*(float f) const { return QPointF(xp * f, yp * f); }
+    static float dotProduct(const QPointF& p1, const QPointF& p2) {
+        return p1.xp * p2.xp + p1.yp * p2.yp;
+    }
+};
+inline QPointF operator*(float f, const QPointF& p) { return p * f; }
+
+struct QPoint {
+    int xp = 0;
+    int yp = 0;
+    QPoint() = default;
+    QPoint(int x, int y) : xp(x), yp(y) {}
+    int x() const { return xp; }
+    int y() const { return yp; }
+    void setX(int x) { xp = x; }
+    void setY(int y) { yp = y; }
+    int manhattanLength() const { return std::abs(xp) + std::abs(yp); }
+    QPointF toPointF() const { return QPointF(static_cast<float>(xp), static_cast<float>(yp)); }
+    bool operator==(const QPoint& o) const { return xp == o.xp && yp == o.yp; }
+    bool operator!=(const QPoint& o) const { return !(*this == o); }
+};
+
+inline QPoint operator+(const QPoint& a, const QPoint& b) { return QPoint(a.x() + b.x(), a.y() + b.y()); }
+inline QPoint operator-(const QPoint& a, const QPoint& b) { return QPoint(a.x() - b.x(), a.y() - b.y()); }
+
+struct QSize {
+    int wp = 0, hp = 0;
+    QSize() = default;
+    QSize(int w, int h) : wp(w), hp(h) {}
+    int width() const { return wp; }
+    int height() const { return hp; }
+    bool operator==(const QSize& o) const { return wp == o.wp && hp == o.hp; }
+    bool operator!=(const QSize& o) const { return !(*this == o); }
+};
+
+struct QRect {
+    int xp = 0, yp = 0, wp = 0, hp = 0;
+    QRect() = default;
+    QRect(int x, int y, int w, int h) : xp(x), yp(y), wp(w), hp(h) {}
+    QRect(const QPoint& p, const QSize& s) : xp(p.x()), yp(p.y()), wp(s.width()), hp(s.height()) {}
+    template<typename RectT>
+    QRect(const RectT& r) : xp(r.x0), yp(r.y0), wp(r.x1 - r.x0), hp(r.y1 - r.y0) {}
+    int x() const { return xp; }
+    int y() const { return yp; }
+    int width() const { return wp; }
+    int height() const { return hp; }
+    QSize size() const { return QSize(wp, hp); }
+    QRect adjusted(int dx1, int dy1, int dx2, int dy2) const {
+        return QRect(xp + dx1, yp + dy1, wp + (dx2 - dx1), hp + (dy2 - dy1));
+    }
+    QRect intersected(const QRect& other) const {
+        int x1 = std::max(xp, other.xp);
+        int y1 = std::max(yp, other.yp);
+        int x2 = std::min(xp + wp, other.xp + other.wp);
+        int y2 = std::min(yp + hp, other.yp + other.hp);
+        if (x2 < x1 || y2 < y1) return QRect();
+        return QRect(x1, y1, x2 - x1, y2 - y1);
+    }
+    bool contains(const QPoint& p) const {
+        return p.x() >= xp && p.x() <= xp + wp && p.y() >= yp && p.y() <= yp + hp;
+    }
+    bool contains(int x, int y) const {
+        return contains(QPoint(x, y));
+    }
+};
+
+struct QRegion {
+    QRect r;
+    QRegion() = default;
+    QRegion(const QRect& rect) : r(rect) {}
+};
+
+struct QDateTime {
+    int64_t ms = 0;
+    QDateTime() : ms(0) {}
+    explicit QDateTime(int64_t m) : ms(m) {}
+    QDateTime(const std::string& s) : ms(0) {}
+    QDateTime(const QString& s) : ms(0) {}
+
+    static QDateTime currentDateTime() {
+        auto now = std::chrono::system_clock::now();
+        int64_t m = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+        return QDateTime(m);
+    }
+    static qint64 currentMSecsSinceEpoch() {
+        auto now = std::chrono::system_clock::now();
+        return std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+    }
+
+    static QDateTime fromString(const QString&, int = 0) {
+        return currentDateTime();
+    }
+    static QDateTime fromString(const std::string&, int = 0) {
+        return currentDateTime();
+    }
+
+    QString toString(int = 0) const {
+        return QString("2026-01-01T00:00:00");
+    }
+    operator std::string() const {
+        return "2026-01-01T00:00:00";
+    }
+
+    QDateTime addSecs(int secs) const {
+        return QDateTime(ms + static_cast<int64_t>(secs) * 1000);
+    }
+
+    int64_t msecsTo(const QDateTime& other) const {
+        return other.ms - ms;
+    }
+
+    int64_t secsTo(const QDateTime& other) const {
+        return (other.ms - ms) / 1000;
+    }
+
+    int64_t toMSecsSinceEpoch() const {
+        return ms;
+    }
+
+    bool operator<(const QDateTime& o) const { return ms < o.ms; }
+    bool operator>(const QDateTime& o) const { return ms > o.ms; }
+    bool operator==(const QDateTime& o) const { return ms == o.ms; }
+};
+
+class QEvent {
+public:
+    enum Type {
+        None, Gesture, KeyPress, KeyRelease, MouseButtonPress, MouseButtonRelease, MouseMove,
+        TabletMove, TabletPress, TabletRelease, TabletEnterProximity, TabletLeaveProximity,
+        TouchBegin, TouchUpdate, TouchEnd, TouchCancel,
+        WindowActivate, WindowDeactivate, WindowStateChange, ThemeChange, InputMethod
+    };
+    Type t = None;
+    QEvent(Type type = None) : t(type) {}
+    virtual ~QEvent() = default;
+    Type type() const { return t; }
+    void accept() {}
+    void ignore() {}
+};
+
+class QInputMethodEvent : public QEvent {
+public:
+    QInputMethodEvent() : QEvent(InputMethod) {}
+    QString commitString() const { return QString(); }
+    QString preeditString() const { return QString(); }
+};
+
+namespace Qt {
+    enum KeyboardModifier {
+        NoModifier = 0x00000000,
+        ShiftModifier = 0x02000000,
+        ControlModifier = 0x04000000,
+        AltModifier = 0x08000000,
+        MetaModifier = 0x10000000,
+        KeypadModifier = 0x20000000
+    };
+    enum CaseSensitivity { CaseInsensitive, CaseSensitive };
+    enum ApplicationAttribute { AA_ShareOpenGLContexts = 0 };
+}
+
+struct QModifierFlags {
+    int flags = 0;
+    QModifierFlags(int f = 0) : flags(f) {}
+    bool testFlag(Qt::KeyboardModifier m) const {
+        if (flags != 0) {
+            return (flags & static_cast<int>(m)) != 0;
+        }
+        SDL_Keymod mod = SDL_GetModState();
+        if (m == Qt::ControlModifier) return (mod & KMOD_CTRL) != 0;
+        if (m == Qt::ShiftModifier) return (mod & KMOD_SHIFT) != 0;
+        if (m == Qt::AltModifier) return (mod & KMOD_ALT) != 0;
+        if (m == Qt::MetaModifier) return (mod & KMOD_GUI) != 0;
+        return false;
+    }
+    operator int() const { return flags; }
+    int operator&(int m) const { return flags & m; }
+    int operator&(Qt::KeyboardModifier m) const { return flags & static_cast<int>(m); }
+};
+
+namespace Qt {
+    using KeyboardModifiers = QModifierFlags;
+}
+
+struct QKeyEvent : public QEvent {
+    int key_code = 0;
+    std::wstring text_str;
+    bool is_shift = false;
+    bool is_ctrl = false;
+    bool is_alt = false;
+    bool is_cmd = false;
+
+    QKeyEvent(int k = 0, const std::wstring& txt = L"", bool s = false, bool c = false, bool a = false, bool cmd = false)
+        : QEvent(KeyPress), key_code(k), text_str(txt), is_shift(s), is_ctrl(c), is_alt(a), is_cmd(cmd) {}
+    QKeyEvent(Type type, int key, int mods = 0) : QEvent(type), key_code(key) {
+        if (mods & static_cast<int>(Qt::ShiftModifier)) is_shift = true;
+        if (mods & static_cast<int>(Qt::ControlModifier)) is_ctrl = true;
+        if (mods & static_cast<int>(Qt::AltModifier)) is_alt = true;
+        if (mods & static_cast<int>(Qt::MetaModifier)) is_cmd = true;
+    }
+    QKeyEvent(Type type, int key, Qt::KeyboardModifier mod) : QKeyEvent(type, key, static_cast<int>(mod)) {}
+    QKeyEvent* clone() const { return new QKeyEvent(*this); }
+    int key() const { return key_code; }
+    QString text() const { return QString(text_str); }
+    bool isAutoRepeat() const { return false; }
+    QModifierFlags modifiers() const {
+        int m = 0;
+        if (is_shift) m |= static_cast<int>(Qt::ShiftModifier);
+        if (is_ctrl)  m |= static_cast<int>(Qt::ControlModifier);
+        if (is_alt)   m |= static_cast<int>(Qt::AltModifier);
+        if (is_cmd)   m |= static_cast<int>(Qt::MetaModifier);
+        return QModifierFlags(m);
+    }
+};
+
+inline bool should_trigger_delete(const QKeyEvent* key_event) {
+    return key_event && key_event->key() == 127; // SDLK_DELETE or Qt::Key_Delete
+}
+
+inline bool is_platform_meta_pressed(const QKeyEvent* kevent) {
+#ifdef __APPLE__
+    return kevent->is_cmd;
+#else
+    return kevent->is_ctrl;
+#endif
+}
+inline bool is_platform_control_pressed(const QKeyEvent* kevent) {
+#ifdef __APPLE__
+    return kevent->is_ctrl;
+#else
+    return kevent->is_cmd;
+#endif
+}
+
+namespace Qt {
+    enum Key {
+        Key_Back = 0x01000061,
+        Key_Escape = SDLK_ESCAPE,
+        Key_Tab = SDLK_TAB,
+        Key_Backtab = SDLK_TAB,
+        Key_Backspace = SDLK_BACKSPACE,
+        Key_Return = SDLK_RETURN,
+        Key_Enter = SDLK_KP_ENTER,
+        Key_Insert = SDLK_INSERT,
+        Key_Delete = SDLK_DELETE,
+        Key_Pause = SDLK_PAUSE,
+        Key_Print = SDLK_PRINTSCREEN,
+        Key_Home = SDLK_HOME,
+        Key_End = SDLK_END,
+        Key_Left = SDLK_LEFT,
+        Key_Up = SDLK_UP,
+        Key_Right = SDLK_RIGHT,
+        Key_Down = SDLK_DOWN,
+        Key_PageUp = SDLK_PAGEUP,
+        Key_PageDown = SDLK_PAGEDOWN,
+        Key_Shift = SDLK_LSHIFT,
+        Key_Control = SDLK_LCTRL,
+        Key_Alt = SDLK_LALT,
+        Key_Meta = SDLK_LGUI,
+        Key_Space = SDLK_SPACE,
+        Key_0 = '0',
+        Key_1 = '1',
+        Key_2 = '2',
+        Key_3 = '3',
+        Key_4 = '4',
+        Key_5 = '5',
+        Key_6 = '6',
+        Key_7 = '7',
+        Key_8 = '8',
+        Key_9 = '9',
+        Key_A = 'a',
+        Key_B = 'b',
+        Key_C = 'c',
+        Key_D = 'd',
+        Key_E = 'e',
+        Key_F = 'f',
+        Key_G = 'g',
+        Key_H = 'h',
+        Key_I = 'i',
+        Key_J = 'j',
+        Key_K = 'k',
+        Key_L = 'l',
+        Key_M = 'm',
+        Key_N = 'n',
+        Key_O = 'o',
+        Key_P = 'p',
+        Key_Q = 'q',
+        Key_R = 'r',
+        Key_S = 's',
+        Key_T = 't',
+        Key_U = 'u',
+        Key_V = 'v',
+        Key_W = 'w',
+        Key_X = 'x',
+        Key_Y = 'y',
+        Key_Z = 'z',
+        Key_F1 = SDLK_F1,
+        Key_F2 = SDLK_F2,
+        Key_F3 = SDLK_F3,
+        Key_F4 = SDLK_F4,
+        Key_F5 = SDLK_F5,
+        Key_F6 = SDLK_F6,
+        Key_F7 = SDLK_F7,
+        Key_F8 = SDLK_F8,
+        Key_F9 = SDLK_F9,
+        Key_F10 = SDLK_F10,
+        Key_F11 = SDLK_F11,
+        Key_F12 = SDLK_F12,
+        Key_F13 = SDLK_F12 + 1,
+        Key_F14 = SDLK_F12 + 2,
+        Key_F15 = SDLK_F12 + 3,
+        Key_F16 = SDLK_F12 + 4,
+        Key_F17 = SDLK_F12 + 5,
+        Key_F18 = SDLK_F12 + 6,
+        Key_F19 = SDLK_F12 + 7,
+        Key_F20 = SDLK_F12 + 8,
+        Key_F21 = SDLK_F12 + 9,
+        Key_F22 = SDLK_F12 + 10,
+        Key_F23 = SDLK_F12 + 11,
+        Key_F24 = SDLK_F12 + 12,
+        Key_F25 = SDLK_F12 + 13,
+        Key_F26 = SDLK_F12 + 14,
+        Key_F27 = SDLK_F12 + 15,
+        Key_F28 = SDLK_F12 + 16,
+        Key_F29 = SDLK_F12 + 17,
+        Key_F30 = SDLK_F12 + 18,
+        Key_F31 = SDLK_F12 + 19,
+        Key_F32 = SDLK_F12 + 20,
+        Key_F33 = SDLK_F12 + 21,
+        Key_F34 = SDLK_F12 + 22,
+        Key_F35 = SDLK_F12 + 23,
+    };
+}
+
+inline GenericValue::GenericValue(const QString& s)
+    : type(Type::String), s_val(s.toStdString()), ws_val(s.toStdWString()) {}
+
+using QVariant = GenericValue;
+template<typename T>
+class QList : public std::vector<T> {
+public:
+    using std::vector<T>::vector;
+    // The inherited constructors exclude the base copy/move constructors, so a
+    // plain std::vector<T> needs these to convert into a QList<T>.
+    QList(const std::vector<T>& v) : std::vector<T>(v) {}
+    QList(std::vector<T>&& v) : std::vector<T>(std::move(v)) {}
+    void append(const T& val) { this->push_back(val); }
+    void append(T&& val) { this->push_back(std::move(val)); }
+    template<typename U>
+    QList<T>& operator<<(U&& val) & {
+        this->push_back(T(std::forward<U>(val)));
+        return *this;
+    }
+    template<typename U>
+    QList<T>&& operator<<(U&& val) && {
+        this->push_back(T(std::forward<U>(val)));
+        return std::move(*this);
+    }
+};
+
+using QJsonDocument = JsonDocument;
+using QJsonObject = JsonObject;
+using QJsonArray = JsonArray;
+using QLocalSocket = IpcSocket;
+class QJSValue;
+class QMenu;
+
+struct QDebugStream {
+    template<typename T>
+    QDebugStream& operator<<(const T& val) {
+        if constexpr (std::is_same_v<std::decay_t<T>, std::wstring>) {
+            std::cerr << utf8_encode(val);
+        } else if constexpr (std::is_same_v<std::decay_t<T>, const wchar_t*> || std::is_same_v<std::decay_t<T>, wchar_t*>) {
+            if (val) std::cerr << utf8_encode(std::wstring(val));
+        } else {
+            std::cerr << val;
+        }
+        return *this;
+    }
+    QDebugStream& operator<<(const QString& s) {
+        std::cerr << s.toStdString();
+        return *this;
+    }
+    ~QDebugStream() { std::cerr << std::endl; }
+};
+inline QDebugStream qDebug() { return QDebugStream(); }
+
+class QObject;
+
+class QTimer {
+public:
+    static inline void* timeout = nullptr;
+    int interval_ms = 100;
+    bool active = false;
+    uint32_t last_tick = 0;
+    SDL_TimerID timer_id = 0;
+    std::function<void()> callback;
+
+    static inline std::vector<QTimer*> all_timers;
+
+    QTimer(QObject* parent = nullptr) {
+        all_timers.push_back(this);
+    }
+    ~QTimer() {
+        stop();
+        auto it = std::find(all_timers.begin(), all_timers.end(), this);
+        if (it != all_timers.end()) all_timers.erase(it);
+    }
+
+    template<typename F>
+    static void singleShot(int, F&& func) {
+        func();
+    }
+
+    void setInterval(int ms) { interval_ms = ms; }
+    int interval() const { return interval_ms; }
+    void start() {
+        active = true;
+        last_tick = SDL_GetTicks();
+    }
+    void stop() {
+        active = false;
+        if (timer_id) {
+            SDL_RemoveTimer(timer_id);
+            timer_id = 0;
+        }
+    }
+    void deleteLater() {
+        stop();
+        delete this;
+    }
+
+    void check_tick(uint32_t current_ticks) {
+        if (!active || !callback) return;
+        if (interval_ms <= 0 || (current_ticks - last_tick >= static_cast<uint32_t>(interval_ms))) {
+            last_tick = current_ticks;
+            callback();
+        }
+    }
+
+    static void process_all_timers() {
+        uint32_t now = SDL_GetTicks();
+        auto copy = all_timers;
+        for (auto* t : copy) {
+            if (std::find(all_timers.begin(), all_timers.end(), t) != all_timers.end()) {
+                t->check_tick(now);
+            }
+        }
+    }
+};
+
+class QEvent;
+
+class QObject {
+public:
+    virtual ~QObject() = default;
+    virtual bool eventFilter(QObject* watched, QEvent* event) { return false; }
+    virtual void deleteLater() { delete this; }
+    template<typename T, typename Func>
+    static int connect(T* sender, void*, Func slot) {
+        return 1;
+    }
+    template<typename T, typename R, typename Func>
+    static int connect(T* sender, void*, R* receiver, Func slot) {
+        return 1;
+    }
+    static int connect(QTimer* timer, void*, std::function<void()> slot) {
+        if (timer) timer->callback = slot;
+        return 1;
+    }
+    template<typename R>
+    static int connect(QTimer* timer, void*, R* receiver, std::function<void()> slot) {
+        if (timer) timer->callback = slot;
+        return 1;
+    }
+    template<typename Sender, typename Slot>
+    static int connect(Sender* sender, std::function<void(const std::string&, IpcSocket*)> Sender::* member, Slot slot) {
+        if (sender) {
+            sender->*member = [slot](const std::string& msg, IpcSocket* sock) {
+                slot(QByteArray(msg), sock);
+            };
+        }
+        return 1;
+    }
+    template<typename Sender, typename Arg, typename Slot>
+    static int connect(Sender* sender, std::function<void(Arg)> Sender::* member, Slot slot) {
+        if (sender) {
+            sender->*member = slot;
+        }
+        return 1;
+    }
+    // Qt form with an explicit receiver: connect(sender, &Sender::signal, receiver, &Receiver::slot).
+    // Each signal arity needs its own overload: a void() signal will not deduce
+    // against std::function<void(Arg)>, because function-type deduction matches
+    // parameter lists (0 vs 1) rather than deducing Arg = void.
+    template<typename Sender, typename R, typename Func>
+    static int connect(Sender* sender, std::function<void()> Sender::* member, R* receiver, Func slot) {
+        if (sender) {
+            sender->*member = [receiver, slot]() { (receiver->*slot)(); };
+        }
+        return 1;
+    }
+    template<typename Sender, typename Arg, typename R, typename Func>
+    static int connect(Sender* sender, std::function<void(Arg)> Sender::* member, R* receiver, Func slot) {
+        if (sender) {
+            sender->*member = [receiver, slot](Arg arg) { (receiver->*slot)(arg); };
+        }
+        return 1;
+    }
+};
+#define Q_ARG(type, data) (data)
+
+namespace QMetaObject {
+    using Connection = int;
+    template<typename Obj, typename Func, typename... Args>
+    inline bool invokeMethod(Obj*, Func&&, Args&&...) {
+        return true;
+    }
+    template<typename Obj, typename... Args>
+    inline bool invokeMethod(Obj*, const char*, Args&&...) {
+        return true;
+    }
+}
+
+class QThread {
+public:
+    static void* currentThread() { return nullptr; }
+};
+
+class QClipboard {
+public:
+    QString text() const {
+        char* txt = SDL_GetClipboardText();
+        QString res(txt ? txt : "");
+        if (txt) SDL_free(txt);
+        return res;
+    }
+    void setText(const QString& s) {
+        SDL_SetClipboardText(s.toStdString().c_str());
+    }
+    void setPixmap(const RawPixmap&) {}
+};
+
+namespace Qt {
+    enum AlignmentFlag {
+        AlignLeft = 0x0001,
+        AlignRight = 0x0002,
+        AlignHCenter = 0x0004,
+        AlignJustify = 0x0008,
+        AlignTop = 0x0020,
+        AlignBottom = 0x0040,
+        AlignVCenter = 0x0080,
+        AlignCenter = AlignVCenter | AlignHCenter
+    };
+    enum TextFlag {
+        TextWordWrap = 0x1000
+    };
+    enum SplitBehavior {
+        KeepEmptyParts = 0,
+        SkipEmptyParts = 1
+    };
+    enum PenStyle {
+        NoPen = 0,
+        SolidLine = 1,
+        DashLine = 2,
+        DotLine = 3
+    };
+    enum BGMode {
+        TransparentMode = 0,
+        OpaqueMode = 1
+    };
+    enum MouseButton {
+        NoButton = 0,
+        LeftButton = 1,
+        RightButton = 2,
+        MiddleButton = 4,
+        BackButton = 8,
+        ForwardButton = 16,
+        XButton1 = 8,
+        XButton2 = 16
+    };
+    struct MouseButtons {
+        int flags = 0;
+        MouseButtons(int f = 0) : flags(f) {}
+        bool testFlag(MouseButton b) const { return (flags & b) != 0; }
+        operator int() const { return flags; }
+    };
+    enum ScreenOrientation {
+        PrimaryOrientation = 0x00000000,
+        PortraitOrientation = 0x00000001,
+        LandscapeOrientation = 0x00000002,
+        InvertedPortraitOrientation = 0x00000004,
+        InvertedLandscapeOrientation = 0x00000008
+    };
+    enum ConnectionType {
+        AutoConnection = 0,
+        DirectConnection = 1,
+        QueuedConnection = 2,
+        BlockingQueuedConnection = 3,
+        UniqueConnection = 0x80
+    };
+    enum ApplicationState { ApplicationActive, ApplicationInactive, ApplicationHidden, ApplicationSuspended };
+    enum DateFormat { TextDate, ISODate, RFC2822Date };
+    enum CursorShape {
+        ArrowCursor = 0,
+        UpArrowCursor = 1,
+        CrossCursor = 2,
+        WaitCursor = 3,
+        IBeamCursor = 4,
+        SizeVerCursor = 5,
+        SizeHorCursor = 6,
+        SizeBDiagCursor = 7,
+        SizeFDiagCursor = 8,
+        SizeAllCursor = 9,
+        BlankCursor = 10,
+        SplitVCursor = 11,
+        SplitHCursor = 12,
+        PointingHandCursor = 13,
+        ForbiddenCursor = 14,
+        WhatsThisCursor = 15,
+        BusyCursor = 16
+    };
+    enum WidgetAttribute {
+        WA_DeleteOnClose = 55,
+        WA_NoMousePropagation = 73,
+        WA_AcceptTouchEvents = 121,
+        WA_TransparentForMouseEvents = 122
+    };
+    enum GestureType {
+        TapGesture = 1,
+        TapAndHoldGesture = 2,
+        PanGesture = 3,
+        PinchGesture = 4,
+        SwipeGesture = 5
+    };
+    enum GestureFlag {
+        DontStartGestureOnChildren = 0x01,
+        ReceivePartialGestures = 0x02,
+        IgnoredGesturesPropagateToParent = 0x04
+    };
+    enum GestureState {
+        NoGesture = 0,
+        GestureStarted = 1,
+        GestureUpdated = 2,
+        GestureFinished = 3,
+        GestureCanceled = 4
+    };
+    enum class ColorScheme { Unknown, Light, Dark };
+    enum WindowState {
+        WindowNoState = 0,
+        WindowMinimized = 1,
+        WindowMaximized = 2,
+        WindowFullScreen = 4,
+        WindowActive = 8
+    };
+    enum WindowType {
+        Widget = 0,
+        Window = 1,
+        WindowTitleHint = 2,
+        WindowSystemMenuHint = 4,
+        WindowMinMaxButtonsHint = 8,
+        WindowCloseButtonHint = 16,
+        WindowContextHelpButtonHint = 32,
+        CustomizeWindowHint = 64
+    };
+    struct WindowFlags {
+        int flags = 0;
+        WindowFlags(int f = 0) : flags(f) {}
+        bool testFlag(WindowType t) const { return (flags & t) != 0; }
+        WindowFlags& operator|=(int f) { flags |= f; return *this; }
+        WindowFlags& operator&=(int f) { flags &= f; return *this; }
+        WindowFlags operator|(int f) const { return WindowFlags(flags | f); }
+        WindowFlags operator&(int f) const { return WindowFlags(flags & f); }
+        WindowFlags operator~() const { return WindowFlags(~flags); }
+        operator int() const { return flags; }
+    };
+}
+
+class QStyleHints {
+public:
+    Qt::ColorScheme colorScheme() const { return Qt::ColorScheme::Light; }
+};
+
+inline void initializeOpenGLFunctions() {}
+
+struct QFont;
+
+class QDesktopWidget {
+public:
+    float devicePixelRatioF() const { return 1.0f; }
+};
+
+class QScreen {
+public:
+    Qt::ScreenOrientation orientation() const { return Qt::LandscapeOrientation; }
+    QRect geometry() const { return QRect(0, 0, 1920, 1080); }
+};
+
+class QGuiApplication {
+public:
+    static inline void* applicationStateChanged = nullptr;
+    static QGuiApplication* instance() { static QGuiApplication app; return &app; }
+    static Qt::ApplicationState applicationState() { return Qt::ApplicationActive; }
+    static QStyleHints* styleHints() { static QStyleHints sh; return &sh; }
+    static void quit() {
+        SDL_Event ev;
+        ev.type = SDL_QUIT;
+        SDL_PushEvent(&ev);
+    }
+    void* thread() const { return nullptr; }
+
+    static QClipboard* clipboard() {
+        static QClipboard clip;
+        return &clip;
+    }
+    struct PrimaryScreen : public QScreen {
+        float devicePixelRatio() const { return 1.0f; }
+    };
+    static PrimaryScreen* primaryScreen() {
+        static PrimaryScreen s;
+        return &s;
+    }
+    static std::vector<QScreen*> screens() {
+        static std::vector<QScreen*> s = { primaryScreen() };
+        return s;
+    }
+    static Qt::MouseButtons mouseButtons() {
+        Uint32 b = SDL_GetMouseState(nullptr, nullptr);
+        int res = 0;
+        if (b & SDL_BUTTON(SDL_BUTTON_LEFT)) res |= Qt::MouseButton::LeftButton;
+        if (b & SDL_BUTTON(SDL_BUTTON_RIGHT)) res |= Qt::MouseButton::RightButton;
+        if (b & SDL_BUTTON(SDL_BUTTON_MIDDLE)) res |= Qt::MouseButton::MiddleButton;
+        if (b & SDL_BUTTON(SDL_BUTTON_X1)) res |= Qt::MouseButton::XButton1;
+        if (b & SDL_BUTTON(SDL_BUTTON_X2)) res |= Qt::MouseButton::XButton2;
+        return Qt::MouseButtons(res);
+    }
+    static QModifierFlags keyboardModifiers() { return queryKeyboardModifiers(); }
+    static void postEvent(QObject*, void*) {}
+    static void sendEvent(QObject*, void*) {}
+    static void processEvents() {
+        QTimer::process_all_timers();
+    }
+    static void setCursorFlashTime(int) {}
+    static void setAttribute(int, bool = true) {}
+    static void setApplicationName(const QString&) {}
+    static void setApplicationVersion(const QString&) {}
+    void setDesktopFileName(const QString&) {}
+    void setStyle(const QString&) {}
+    static QString applicationDirPath() {
+        char buf[PATH_MAX];
+        ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+        if (len > 0) {
+            buf[len] = '\0';
+            return QString::fromStdString(std::filesystem::path(buf).parent_path().string());
+        }
+        return QString(".");
+    }
+    static QString applicationFilePath() {
+        char buf[PATH_MAX];
+        ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+        if (len > 0) {
+            buf[len] = '\0';
+            return QString::fromStdString(buf);
+        }
+        return QString("sioyek");
+    }
+    static QDesktopWidget* desktop() {
+        static QDesktopWidget d;
+        return &d;
+    }
+    static QModifierFlags queryKeyboardModifiers() {
+        return QModifierFlags();
+    }
+    static QFont font();
+};
+using QApplication = QGuiApplication;
+using QCoreApplication = QGuiApplication;
+
+class QWidget;
+using QMainWindow = QWidget;
+
+inline QByteArray qgetenv(const char* varName) {
+    const char* val = getenv(varName);
+    return QByteArray(val ? val : "");
+}
+
+class QFile;
+class QDir;
+class QFileInfo {
+    std::filesystem::path p;
+public:
+    QFileInfo(const QString& path) : p(path.toStdWString()) {}
+    QFileInfo(const std::wstring& path) : p(path) {}
+    QFileInfo(const QFile& file);
+    bool isRelative() const { return p.is_relative(); }
+    bool isDir() const { return std::filesystem::is_directory(p); }
+    bool isFile() const { return std::filesystem::is_regular_file(p); }
+    QString filePath() const { return QString::fromStdWString(p.wstring()); }
+    QString absoluteFilePath() const { return QString::fromStdWString(std::filesystem::absolute(p).wstring()); }
+    QString absolutePath() const { return QString::fromStdWString(p.parent_path().wstring()); }
+    QString fileName() const { return QString::fromStdWString(p.filename().wstring()); }
+    QDir dir() const;
+};
+
+class QDir {
+    std::filesystem::path p;
+public:
+    enum Filter { Files = 1, Dirs = 2, NoSymLinks = 4, NoDot = 8, NoDotDot = 16, Readable = 32, AllEntries = 63 };
+    enum SortFlag { Time = 1, Name = 2 };
+    static QChar separator() { return QChar('/'); }
+    static QString homePath() {
+        const char* home = std::getenv("HOME");
+        return QString::fromStdWString(std::filesystem::path(home ? home : ".").wstring());
+    }
+    QDir() = default;
+    QDir(const std::filesystem::path& path) : p(path) {}
+    QDir(const QString& path) : p(path.toStdWString()) {}
+    void setFilter(int) {}
+    void setSorting(int) {}
+    std::vector<QFileInfo> entryInfoList(const QStringList& = {}, int = 0) const { return {}; }
+    bool mkpath(const QString&) const { return true; }
+    QString canonicalPath() const {
+        try { return QString::fromStdWString(std::filesystem::canonical(p).wstring()); }
+        catch (...) { return QString::fromStdWString(p.wstring()); }
+    }
+    QString absoluteFilePath(const QString& file) const {
+        return QString::fromStdWString((p / std::filesystem::path(file.toStdWString())).wstring());
+    }
+    QString filePath(const QString& file) const {
+        return absoluteFilePath(file);
+    }
+};
+
+using QFileInfoList = std::vector<QFileInfo>;
+
+class QTextDocumentFragment {
+public:
+    static QTextDocumentFragment fromHtml(const QString&) { return QTextDocumentFragment(); }
+    QString toPlainText() const { return QString(); }
+};
+
+inline QDir QFileInfo::dir() const {
+    return QDir(p.parent_path());
+}
+
+namespace QIODevice {
+    enum OpenModeFlag {
+        ReadOnly = 1,
+        WriteOnly = 2,
+        ReadWrite = 3,
+        Text = 4
+    };
+}
+namespace QIODeviceBase = QIODevice;
+
+class QFile {
+    std::filesystem::path p;
+    std::string content;
+public:
+    enum OpenModeFlag {
+        ReadOnly = 1,
+        WriteOnly = 2,
+        ReadWrite = 3,
+        Text = 4
+    };
+
+    QFile(const QString& path) : p(path.toStdWString()) {}
+    QString fileName() const { return QString::fromStdWString(p.filename().wstring()); }
+    QString filePath() const { return QString::fromStdWString(p.wstring()); }
+    bool exists() const { return std::filesystem::exists(p); }
+    static bool exists(const QString& path) { return std::filesystem::exists(path.toStdWString()); }
+    bool rename(const QString& new_name) {
+        std::error_code ec;
+        std::filesystem::rename(p, new_name.toStdWString(), ec);
+        if (!ec) { p = new_name.toStdWString(); return true; }
+        return false;
+    }
+    bool rename(const QString& old_name, const QString& new_name) {
+        std::error_code ec;
+        std::filesystem::rename(old_name.toStdWString(), new_name.toStdWString(), ec);
+        return !ec;
+    }
+    bool open(int mode = ReadOnly) {
+        if (mode == ReadOnly) {
+            std::ifstream f(p, std::ios::binary);
+            if (!f.is_open()) return false;
+            content.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            return true;
+        }
+        return true;
+    }
+    void close() {}
+    void write(const QString& s) {
+        std::ofstream f(p, std::ios::binary);
+        if (f.is_open()) f << s.toStdString();
+    }
+    void write(const std::string& s) {
+        std::ofstream f(p, std::ios::binary);
+        if (f.is_open()) f << s;
+    }
+    void write(const QByteArray& b) {
+        std::ofstream f(p, std::ios::binary);
+        if (f.is_open()) f << b.toStdString();
+    }
+    std::string readAll() const { return content; }
+};
+
+inline QFileInfo::QFileInfo(const QFile& file) : p(file.filePath().toStdWString()) {}
+
+class QStandardPaths {
+public:
+    enum StandardLocation { AppDataLocation, AppConfigLocation, CacheLocation, DocumentsLocation };
+    static QStringList standardLocations(StandardLocation loc) {
+        QStringList res;
+        const char* home = getenv("HOME");
+        std::string home_str = home ? home : "/tmp";
+        const char* xdg_data = getenv("XDG_DATA_HOME");
+        const char* xdg_config = getenv("XDG_CONFIG_HOME");
+
+        if (loc == AppDataLocation) {
+            if (xdg_data && strlen(xdg_data) > 0) {
+                res.push_back(QString::fromStdString(std::string(xdg_data) + "/sioyek"));
+            } else {
+                res.push_back(QString::fromStdString(home_str + "/.local/share/sioyek"));
+            }
+        } else if (loc == AppConfigLocation) {
+            if (xdg_config && strlen(xdg_config) > 0) {
+                res.push_back(QString::fromStdString(std::string(xdg_config) + "/sioyek"));
+            } else {
+                res.push_back(QString::fromStdString(home_str + "/.config/sioyek"));
+            }
+            res.push_back(QString("/etc/sioyek"));
+        } else {
+            res.push_back(QString::fromStdString(home_str));
+        }
+        return res;
+    }
+};
+
+class QFileSystemWatcher : public QObject {
+public:
+    static inline void* fileChanged = nullptr;
+    static inline void* directoryChanged = nullptr;
+    void addPath(const QString&) {}
+    void addPaths(const QStringList&) {}
+    void removePath(const QString&) {}
+};
+
+class QTextStream {
+    QFile* file = nullptr;
+public:
+    QTextStream(QFile* f) : file(f) {}
+    QString readAll() {
+        if (file) return QString(file->readAll());
+        return QString();
+    }
+};
+
+using QPixmap = RawPixmap;
+
+namespace std {
+    template<>
+    struct hash<QString> {
+        size_t operator()(const QString& s) const noexcept {
+            return std::hash<std::wstring>{}(s.toStdWString());
+        }
+    };
+}
+
+class QUrlQuery {
+public:
+    std::map<std::string, std::string> items;
+    QUrlQuery(const QString& fragment = QString()) {
+        std::string str = fragment.toStdString();
+        size_t start = 0;
+        while (start < str.size()) {
+            size_t amp = str.find('&', start);
+            if (amp == std::string::npos) amp = str.size();
+            size_t eq = str.find('=', start);
+            if (eq != std::string::npos && eq < amp) {
+                items[str.substr(start, eq - start)] = str.substr(eq + 1, amp - eq - 1);
+            }
+            start = amp + 1;
+        }
+    }
+    QString queryItemValue(const QString& key, int = 0) const {
+        auto it = items.find(key.toStdString());
+        if (it != items.end()) return QString::fromStdString(it->second);
+        return QString();
+    }
+};
+
+class QUrl {
+public:
+    enum ParsingMode { TolerantMode, StrictMode };
+    enum UserInputResolutionOption { DefaultResolution = 0, AssumeLocalFile = 1 };
+    enum ComponentFormattingOption { FullyDecoded = 0 };
+
+    std::string s;
+    QUrl() = default;
+    QUrl(const QString& url) : s(url.toStdString()) {}
+    QUrl(const std::string& url) : s(url) {}
+
+    static QUrl fromUserInput(const QString& userInput, const QString& = "", int = 0) {
+        return QUrl(userInput);
+    }
+    bool isLocalFile() const {
+        return s.rfind("file:", 0) == 0 || s.rfind("/", 0) == 0;
+    }
+    QString fragment() const {
+        size_t hash = s.find('#');
+        if (hash != std::string::npos) return QString::fromStdString(s.substr(hash + 1));
+        return QString();
+    }
+    QString path() const {
+        std::string p = s;
+        size_t hash = p.find('#');
+        if (hash != std::string::npos) p = p.substr(0, hash);
+        if (p.rfind("file://", 0) == 0) p = p.substr(7);
+        else if (p.rfind("file:", 0) == 0) p = p.substr(5);
+        return QString::fromStdString(p);
+    }
+    QString toString() const { return QString(s); }
+    QString host() const { return QString(); }
+    QString toLocalFile() const { return path(); }
+    QString fileName() const {
+        std::filesystem::path p(s);
+        return QString::fromStdWString(p.filename().wstring());
+    }
+    static QByteArray toPercentEncoding(const QString& str) { return QByteArray(str.toStdString()); }
+};
+
+class QSurfaceFormat {
+public:
+    enum OpenGLContextProfile { NoProfile, CoreProfile, CompatibilityProfile };
+    void setVersion(int, int) {}
+    void setProfile(OpenGLContextProfile) {}
+    void setSamples(int) {}
+    static void setDefaultFormat(const QSurfaceFormat&) {}
+};
+
+class QSGRendererInterface {
+public:
+    enum GraphicsApi { OpenGL };
+};
+
+class QQuickWindow {
+public:
+    static void setGraphicsApi(int) {}
+    static void setGraphicsApi(QSGRendererInterface::GraphicsApi) {}
+};
+
+class QFontDatabase {
+public:
+    static int addApplicationFont(const QString&) { return 0; }
+    static QStringList applicationFontFamilies(int) {
+        return QStringList{ QString("JetBrains Mono") };
+    }
+};
+
+template<typename T>
+inline int qmlRegisterType(const char*, int, int, const char*) { return 0; }
+
+class QCommandLineOption {
+public:
+    QString name;
+    QString desc;
+    QString valName;
+    QString defVal;
+    QCommandLineOption(const QString& n, const QString& d = "", const QString& v = "", const QString& def = "")
+        : name(n), desc(d), valName(v), defVal(def) {}
+    QCommandLineOption(const QStringList& names, const QString& d = "", const QString& v = "", const QString& def = "")
+        : desc(d), valName(v), defVal(def) {
+        if (!names.empty()) name = names[0];
+    }
+    void setDescription(const QString& d) { desc = d; }
+    void setDefaultValue(const QString& v) { defVal = v; }
+};
+
+class QCommandLineParser {
+public:
+    std::vector<QCommandLineOption> options;
+    std::map<std::string, std::vector<std::string>> parsed_options;
+    std::vector<std::string> pos_args;
+    std::string err_text;
+
+    void setApplicationDescription(const QString&) {}
+    void addHelpOption() {}
+    void addVersionOption() {}
+    void addOption(const QCommandLineOption& opt) { options.push_back(opt); }
+    void addPositionalArgument(const QString&, const QString&, const QString& = "") {}
+
+    bool parse(const QStringList& args) {
+        parsed_options.clear();
+        pos_args.clear();
+        for (size_t i = 1; i < args.size(); ++i) {
+            std::string arg = args[i].toStdString();
+            if (arg.rfind("--", 0) == 0) {
+                size_t eq = arg.find('=');
+                if (eq != std::string::npos) {
+                    std::string opt_name = arg.substr(2, eq - 2);
+                    std::string val = arg.substr(eq + 1);
+                    parsed_options[opt_name].push_back(val);
+                } else {
+                    std::string opt_name = arg.substr(2);
+                    if (i + 1 < args.size() && args[i + 1].toStdString().rfind("-", 0) != 0) {
+                        parsed_options[opt_name].push_back(args[++i].toStdString());
+                    } else {
+                        parsed_options[opt_name].push_back("");
+                    }
+                }
+            } else if (arg.rfind("-", 0) == 0 && arg.size() > 1) {
+                std::string opt_name = arg.substr(1);
+                if (i + 1 < args.size() && args[i + 1].toStdString().rfind("-", 0) != 0) {
+                    parsed_options[opt_name].push_back(args[++i].toStdString());
+                } else {
+                    parsed_options[opt_name].push_back("");
+                }
+            } else {
+                pos_args.push_back(arg);
+            }
+        }
+        return true;
+    }
+
+    void process(const QStringList& args) { parse(args); }
+    bool isSet(const QString& name) const {
+        return parsed_options.find(name.toStdString()) != parsed_options.end();
+    }
+    QString value(const QString& name) const {
+        auto it = parsed_options.find(name.toStdString());
+        if (it != parsed_options.end() && !it->second.empty()) {
+            return QString::fromStdString(it->second.back());
+        }
+        return QString();
+    }
+    QStringList values(const QString& name) const {
+        QStringList res;
+        auto it = parsed_options.find(name.toStdString());
+        if (it != parsed_options.end()) {
+            for (const auto& s : it->second) res.push_back(QString::fromStdString(s));
+        }
+        return res;
+    }
+    QStringList positionalArguments() const {
+        QStringList res;
+        for (const auto& s : pos_args) res.push_back(QString::fromStdString(s));
+        return res;
+    }
+    QString errorText() const { return QString::fromStdString(err_text); }
+};
+
+inline QCommandLineParser* get_command_line_parser() {
+    QCommandLineParser* parser = new QCommandLineParser();
+    parser->setApplicationDescription("Sioyek is a PDF reader designed for reading research papers and technical books.");
+
+    parser->addOption(QCommandLineOption("new-window", "Open the file in a new window but within the same sioyek instance."));
+    parser->addOption(QCommandLineOption("reuse-window", "Force sioyek to reuse the current window."));
+    parser->addOption(QCommandLineOption("nofocus", "Do not bring the sioyek instance to foreground."));
+    parser->addOption(QCommandLineOption("version", "Print sioyek version."));
+    parser->addOption(QCommandLineOption("page", "Which page to open.", "page"));
+    parser->addOption(QCommandLineOption("focus-text", "Set a visual mark on line including <text>.", "focus-text"));
+    parser->addOption(QCommandLineOption("focus-text-page", "Specifies the page which is used for focus-text", "focus-text-page"));
+    parser->addOption(QCommandLineOption("inverse-search", "The command to execute when performing inverse search.", "command"));
+    parser->addOption(QCommandLineOption("execute-command", "The command to execute on running instance of sioyek", "execute-command"));
+    parser->addOption(QCommandLineOption("execute-command-data", "Optional data for execute-command command", "execute-command-data"));
+    parser->addOption(QCommandLineOption("forward-search-file", "Perform forward search on file <file>.", "file"));
+    parser->addOption(QCommandLineOption("forward-search-line", "Perform forward search on line <line>.", "line"));
+    parser->addOption(QCommandLineOption("forward-search-column", "Perform forward search on column <column>.", "column"));
+    parser->addOption(QCommandLineOption("zoom", "Set zoom level to <zoom>.", "zoom"));
+    parser->addOption(QCommandLineOption("xloc", "Set x position within page to <xloc>.", "xloc"));
+    parser->addOption(QCommandLineOption("yloc", "Set y position within page to <yloc>.", "yloc"));
+    parser->addOption(QCommandLineOption("window-id", "Apply command to window with id <window-id>", "window-id"));
+    parser->addOption(QCommandLineOption("shared-database-path", "Specify which file to use for shared data.", "path"));
+    parser->addOption(QCommandLineOption("verbose", "Print extra information in command line."));
+    parser->addOption(QCommandLineOption("wait-for-response", "Wait for the command to finish before returning."));
+    parser->addOption(QCommandLineOption("no-auto-config", "Disables all config files except the ones next to the executable."));
+
+    parser->addHelpOption();
+    return parser;
+}
+
+struct QNetworkReply : public QObject {
+    static inline void* readyRead = nullptr;
+    static inline void* finished = nullptr;
+    QByteArray readAll() { return QByteArray(); }
+    void setProperty(const char*, const char*) {}
+    void setProperty(const char*, const GenericValue&) {}
+    void setProperty(const char*, const QString&) {}
+    bool isRunning() const { return false; }
+    GenericValue property(const char*) const { return GenericValue(); }
+    QUrl url() const { return QUrl(); }
+    GenericValue header(int) const { return GenericValue(); }
+};
+
+struct QNetworkRequest {
+    enum KnownHeaders { ContentTypeHeader = 1, ContentLengthHeader = 2 };
+    void setRawHeader(const std::string&, const std::string&) {}
+    void setRawHeader(const char*, const char*) {}
+    void setRawHeader(const QByteArray&, const QByteArray&) {}
+    void setUrl(const QUrl&) {}
+};
+
+struct QNetworkAccessManager {
+    static inline void* finished = nullptr;
+    template<typename T>
+    std::vector<T> findChildren() const { return {}; }
+    QNetworkReply* head(const QNetworkRequest&) { return new QNetworkReply(); }
+    QNetworkReply* get(const QNetworkRequest&, const std::string& = "") { return new QNetworkReply(); }
+    QNetworkReply* get(const QNetworkRequest&, const QString&) { return new QNetworkReply(); }
+    QNetworkReply* post(const QNetworkRequest&, const std::string& = "") { return new QNetworkReply(); }
+    QNetworkReply* post(const QNetworkRequest&, const QString&) { return new QNetworkReply(); }
+    QNetworkReply* post(const QNetworkRequest&, const QByteArray&) { return new QNetworkReply(); }
+};
+
+class QMouseEvent {
+public:
+    int x_pos = 0, y_pos = 0;
+    int btn = 0;
+    QMouseEvent(int x = 0, int y = 0, int b = 0) : x_pos(x), y_pos(y), btn(b) {}
+    int x() const { return x_pos; }
+    int y() const { return y_pos; }
+    int button() const { return btn; }
+    QPoint pos() const { return QPoint(x_pos, y_pos); }
+    QPoint globalPos() const { return pos(); }
+};
+
+struct QPointingDevice {
+    enum class PointerType { Unknown, Generic, Finger, Pen, Eraser, Cursor };
+    PointerType pointerType() const { return PointerType::Finger; }
+};
+
+class QWheelEvent {
+public:
+    int delta_val = 0;
+    int x_pos = 0, y_pos = 0;
+    int x_delta = 0, y_delta = 0;
+    QWheelEvent(int d = 0, int x = 0, int y = 0) : delta_val(d), x_pos(x), y_pos(y), x_delta(0), y_delta(d) {}
+    QWheelEvent(int dx, int dy, int x, int y) : delta_val(dy), x_pos(x), y_pos(y), x_delta(dx), y_delta(dy) {}
+    int delta() const { return delta_val; }
+    QPoint pos() const { return QPoint(x_pos, y_pos); }
+    QPoint position() const { return QPoint(x_pos, y_pos); }
+    QPoint angleDelta() const { return QPoint(x_delta, delta_val); }
+    QPointingDevice* pointingDevice() const { static QPointingDevice dev; return &dev; }
+};
+
+class QFocusEvent {};
+class QResizeEvent {
+public:
+    int w = 0, h = 0;
+    QResizeEvent(int width = 0, int height = 0) : w(width), h(height) {}
+    QResizeEvent(const QSize& s, const QSize& = {}) : w(s.width()), h(s.height()) {}
+    QSize size() const { return QSize(w, h); }
+    QResizeEvent* clone() const { return new QResizeEvent(*this); }
+};
+class QCloseEvent {};
+
+class QMimeData {
+public:
+    bool hasUrls() const { return false; }
+    std::vector<QUrl> urls() const { return {}; }
+};
+class QDragEnterEvent {
+public:
+    void acceptProposedAction() {}
+};
+class QDragMoveEvent {
+public:
+    void acceptProposedAction() {}
+};
+class QDropEvent {
+public:
+    QMimeData* mimeData() const { static QMimeData m; return &m; }
+};
+class QPaintEvent {};
+class QLayout;
+
+class QGesture {
+public:
+    virtual ~QGesture() = default;
+    int state() const { return 0; }
+};
+class QTapAndHoldGesture : public QGesture {
+public:
+    QPointF position() const { return QPointF(); }
+};
+class QPinchGesture : public QGesture {
+public:
+    float scaleFactor() const { return 1.0f; }
+    float lastScaleFactor() const { return 1.0f; }
+    QPointF centerPoint() const { return QPointF(); }
+};
+class QGestureEvent : public QEvent {
+public:
+    QGesture* gesture(int) const { return nullptr; }
+};
+
+using qint64 = int64_t;
+
+class QWidget : public QObject {
+public:
+    int widget_width = 1024;
+    int widget_height = 768;
+    QWidget(QWidget* parent = nullptr) {}
+    virtual ~QWidget() = default;
+    virtual void setFocus() {}
+    virtual void show() {}
+    virtual void hide() {}
+    virtual bool isVisible() const { return true; }
+    virtual void raise() {}
+    virtual void activateWindow() {}
+    virtual void showMaximized() {}
+    virtual void showMinimized() {}
+    virtual void showFullScreen() {}
+    virtual void showNormal() {}
+    virtual void update() {}
+    virtual void repaint() {}
+    virtual int width() const { return widget_width; }
+    virtual int height() const { return widget_height; }
+    virtual int x() const { return 0; }
+    virtual int y() const { return 0; }
+    virtual QPoint pos() const { return QPoint(x(), y()); }
+    virtual QPoint mapToParent(const QPoint& p) const { return p; }
+    struct QWindow {
+        QScreen* screen() const { static QScreen s; return &s; }
+    };
+    QString widget_title;
+    virtual QString windowTitle() const { return widget_title; }
+    virtual void setWindowTitle(const QString& t) { widget_title = t; }
+    virtual bool isFullScreen() const { return false; }
+    virtual bool isMaximized() const { return false; }
+    virtual void setWindowState(int) {}
+    virtual int windowState() const { return 0; }
+    virtual Qt::WindowFlags windowFlags() const { return Qt::WindowFlags(); }
+    virtual void setWindowFlags(int) {}
+    virtual void changeEvent(QEvent*) {}
+    virtual QWidget* window() { return this; }
+    virtual QWidget* topLevelWidget() { return this; }
+    virtual QWindow* windowHandle() const { static QWindow w; return &w; }
+    virtual bool event(QEvent*) { return false; }
+    virtual bool hasFocus() const { return false; }
+    virtual void setFont(const QFont&) {}
+    virtual void setStyleSheet(const QString&) {}
+    virtual void setLayout(QLayout*) {}
+    virtual void stackUnder(QWidget*) {}
+    virtual void setCentralWidget(QWidget*) {}
+    virtual void grabGesture(int, int = 0) {}
+    virtual void setMouseTracking(bool) {}
+    virtual void setAcceptDrops(bool) {}
+    virtual void setAttribute(int, bool = true) {}
+    virtual QByteArray saveGeometry() const { return QByteArray(); }
+    virtual bool restoreGeometry(const QByteArray&) { return true; }
+    virtual QRect geometry() const { return rect(); }
+    virtual QSize size() const { return QSize(widget_width, widget_height); }
+    virtual float devicePixelRatioF() const { return 1.0f; }
+    virtual float devicePixelRatio() const { return 1.0f; }
+    virtual void makeCurrent() {}
+    virtual void doneCurrent() {}
+    virtual void setCursor(int) {}
+    virtual void unsetCursor() {}
+    virtual QScreen* screen() const { static QScreen s; return &s; }
+    virtual QWidget* parentWidget() const { return nullptr; }
+    virtual void move(int x, int y) {}
+    virtual void move(const QPoint&) {}
+    virtual void resize(int w, int h) { widget_width = w; widget_height = h; }
+    virtual void resize(const QSize& s) { widget_width = s.width(); widget_height = s.height(); }
+    virtual void setFixedSize(int w, int h) { resize(w, h); }
+    virtual void setFixedSize(const QSize& s) { resize(s); }
+    virtual int logicalDpiX() const { return 96; }
+    virtual int physicalDpiY() const { return 96; }
+    inline int logicalDpiX() { return 96; }
+    inline int physicalDpiY() { return 96; }
+    void installEventFilter(QObject*) {}
+    virtual void setGeometry(int x, int y, int w, int h) { widget_width = w; widget_height = h; }
+    virtual void setGeometry(const QRect& r) { widget_width = r.width(); widget_height = r.height(); }
+    virtual QRect rect() const { return QRect(0, 0, widget_width, widget_height); }
+
+    virtual void resizeEvent(QResizeEvent*) {}
+    virtual void mouseMoveEvent(QMouseEvent*) {}
+    virtual void mousePressEvent(QMouseEvent*) {}
+    virtual void mouseReleaseEvent(QMouseEvent*) {}
+    virtual void wheelEvent(QWheelEvent*) {}
+    virtual QPoint mapFromGlobal(const QPoint& p) const { return p; }
+    virtual void keyPressEvent(QKeyEvent*) {}
+    virtual void keyReleaseEvent(QKeyEvent*) {}
+};
+
+inline QWidget* get_top_level_widget(QWidget* w) { return w; }
+
+class QCursor {
+public:
+    static QPoint pos() {
+        int x = 0, y = 0;
+        SDL_GetMouseState(&x, &y);
+        return QPoint(x, y);
+    }
+};
+
+class QProcess {
+public:
+    static QStringList splitCommand(const QString& cmd) {
+        return cmd.split(QChar(' '));
+    }
+    static bool startDetached(const QString& program, const QStringList& arguments = {}) {
+        return true;
+    }
+};
+
+struct QColor {
+    float r = 0, g = 0, b = 0, a = 1;
+    QColor() = default;
+    QColor(int red, int green, int blue, int alpha = 255)
+        : r(red / 255.0f), g(green / 255.0f), b(blue / 255.0f), a(alpha / 255.0f) {}
+    QColor(float red, float green, float blue, float alpha = 1.0f)
+        : r(red), g(green), b(blue), a(alpha) {}
+    int red() const { return static_cast<int>(r * 255); }
+    int green() const { return static_cast<int>(g * 255); }
+    int blue() const { return static_cast<int>(b * 255); }
+    int alpha() const { return static_cast<int>(a * 255); }
+    float redF() const { return r; }
+    float greenF() const { return g; }
+    float blueF() const { return b; }
+    float alphaF() const { return a; }
+    void setAlphaF(float alpha) { a = alpha; }
+    static QColor fromRgb(int r, int g, int b, int a = 255) { return QColor(r, g, b, a); }
+    static QColor fromRgbF(float r, float g, float b, float a = 1.0f) { return QColor(r, g, b, a); }
+};
+
+inline QColor convert_float3_to_qcolor(const float* f) {
+    return QColor(f[0], f[1], f[2]);
+}
+
+inline QColor convert_float4_to_qcolor(const float* f) {
+    return QColor(f[0], f[1], f[2], f[3]);
+}
+
+inline void convert_qcolor_to_float3(const QColor& color, float* out) {
+    if (out) {
+        out[0] = color.redF();
+        out[1] = color.greenF();
+        out[2] = color.blueF();
+    }
+}
+
+inline void convert_qcolor_to_float4(const QColor& color, float* out) {
+    if (out) {
+        out[0] = color.redF();
+        out[1] = color.greenF();
+        out[2] = color.blueF();
+        out[3] = color.alphaF();
+    }
+}
+
+struct QFont {
+    enum StyleHint { Monospace = 1, Serif = 2, SansSerif = 3, TypeWriter = 4 };
+    QFont() = default;
+    QFont(const QString&, int = 12) {}
+    void setPointSize(int) {}
+    void setPointSizeF(float) {}
+    void setPixelSize(int) {}
+    void setBold(bool) {}
+    void setStyleHint(StyleHint) {}
+};
+
+inline QFont QGuiApplication::font() { return QFont(); }
+
+struct QFontMetrics {
+    QFontMetrics(const QFont&) {}
+    int width(const QString& s) const { return static_cast<int>(s.size()) * 8; }
+    int horizontalAdvance(const QString& s) const { return static_cast<int>(s.size()) * 8; }
+    int height() const { return 14; }
+    QRect boundingRect(const QString& s) const { return QRect(0, 0, width(s), height()); }
+};
+
+struct QBrush {
+    QColor c;
+    QBrush() = default;
+    QBrush(const QColor& color) : c(color) {}
+};
+
+struct QPen {
+    QColor c;
+    Qt::PenStyle s = Qt::SolidLine;
+    QPen() = default;
+    QPen(const QColor& color) : c(color) {}
+    QPen(Qt::PenStyle style) : s(style) {}
+};
+
+class QPainter;
+
+class QIcon {
+public:
+    QIcon() = default;
+    QIcon(const QString&) {}
+    bool isNull() const { return true; }
+    void paint(QPainter*, const QRect&) const {}
+    void paint(QPainter*, int, int, int, int) const {}
+};
+
+class QImage {
+public:
+    int w = 0, h = 0;
+    std::vector<uint8_t> data;
+    QImage() = default;
+    QImage(int width, int height) : w(width), h(height), data(width * height * 4, 0) {}
+    int width() const { return w; }
+    int height() const { return h; }
+    bool isNull() const { return w == 0 || h == 0; }
+    uint8_t* bits() { return data.data(); }
+    const uint8_t* bits() const { return data.data(); }
+};
+
+class QPainter {
+public:
+    QPainter() = default;
+    explicit QPainter(QWidget*) {}
+    void beginNativePainting() {}
+    void endNativePainting() {}
+    QFont font() const { return QFont(); }
+    void setFont(const QFont& = {}) {}
+    QPen pen() const { return QPen(); }
+    void setPen(const QPen& = {}) {}
+    void setPen(const QColor& = {}) {}
+    void setPen(Qt::PenStyle) {}
+    QBrush background() const { return QBrush(); }
+    void setBackground(const QBrush& = {}) {}
+    void setBackground(const QColor& = {}) {}
+    void setBackgroundMode(int) {}
+    void setBrush(const QBrush& = {}) {}
+    void setBrush(const QColor& = {}) {}
+    void setOpacity(float) {}
+
+    void drawText(int, int, const QString&) {}
+    void drawText(const QPoint&, const QString&) {}
+    void drawText(const QRect&, int, const QString&, QRect* = nullptr) {}
+    void drawText(int, int, int, int, int, const QString&, QRect* = nullptr) {}
+    void drawRect(int, int, int, int) {}
+    void drawRect(const QRect&) {}
+    void fillRect(const QRect&, const QColor& = {}) {}
+    void fillRect(int, int, int, int, const QColor& = {}) {}
+    void drawLine(int, int, int, int) {}
+    void drawLine(const QPoint&, const QPoint&) {}
+    void drawPixmap(int, int, const RawPixmap&) {}
+    void drawPixmap(const QRect&, const RawPixmap&) {}
+    void drawImage(int, int, const QImage&) {}
+    void save() {}
+    void restore() {}
+};
+
+class QAction : public QObject {
+public:
+    static inline void* triggered = nullptr;
+    QString txt;
+    QAction(const QString& t = QString(), QObject* parent = nullptr) : txt(t) {}
+};
+
+class QMenu : public QWidget {
+public:
+    QMenu(QWidget* parent = nullptr) : QWidget(parent) {}
+    QMenu(const QString& title, QWidget* parent = nullptr) : QWidget(parent) {}
+    void addSeparator() {}
+    QAction* addAction(const QString& text) { return new QAction(text, this); }
+    QAction* addAction(const char* text) { return new QAction(QString(text), this); }
+    void addAction(QAction* a) {}
+    QMenu* addMenu(const QString& title) { return new QMenu(title, this); }
+    QMenu* addMenu(const char* title) { return new QMenu(QString(title), this); }
+    void addMenu(QMenu* m) {}
+    void exec(const QPoint& = QPoint()) {}
+};
+
+class QMenuBar : public QWidget {
+public:
+    QMenuBar(QWidget* parent = nullptr) : QWidget(parent) {}
+    QMenu* addMenu(const QString& title) { return new QMenu(title, this); }
+    QMenu* addMenu(const char* title) { return new QMenu(QString(title), this); }
+};
+struct QJSValue {
+    bool isError() const { return false; }
+    QString toString() const { return QString(); }
+    template<typename... Args>
+    void setProperty(Args&&...) {}
+};
+
+class QJSEngine {
+public:
+    enum Extension { ConsoleExtension = 1 };
+    enum ObjectOwnership { CppOwnership = 1 };
+    void installExtensions(int = 0) {}
+    QJSValue newQObject(void*) { return QJSValue(); }
+    void setObjectOwnership(void*, int = 0) {}
+    QJSValue globalObject() { return QJSValue(); }
+    QJSValue newObject() { return QJSValue(); }
+    void collectGarbage() {}
+    template<typename... Args>
+    QJSValue evaluate(Args&&...) { return QJSValue(); }
+};
+class QTabletEvent : public QEvent {
+public:
+    QPoint pos() const { return QPoint(); }
+    float pressure() const { return 0.0f; }
+};
+
+template<typename K, typename V>
+using QMap = std::map<K, V>;
+
+class QTime {
+    int64_t ms = 0;
+public:
+    QTime() : ms(0) {}
+    explicit QTime(int64_t m) : ms(m) {}
+
+    static QTime currentTime() {
+        return QTime(static_cast<int64_t>(SDL_GetTicks64()));
+    }
+    int elapsed() const {
+        return static_cast<int>(SDL_GetTicks64() - ms);
+    }
+    int msecsTo(const QTime& other) const {
+        return static_cast<int>(other.ms - ms);
+    }
+    bool operator<(const QTime& o) const { return ms < o.ms; }
+    bool operator>(const QTime& o) const { return ms > o.ms; }
+    bool operator==(const QTime& o) const { return ms == o.ms; }
+};
+
+class MainWidget;
+struct UIRect;
+
+class QModelIndex {
+public:
+    int r = -1, c = -1;
+    void* p = nullptr;
+    QModelIndex() = default;
+    QModelIndex(int row, int col, void* ptr = nullptr) : r(row), c(col), p(ptr) {}
+    int row() const { return r; }
+    int column() const { return c; }
+    bool isValid() const { return r >= 0 && c >= 0; }
+    void* internalPointer() const { return p; }
+    quintptr internalId() const { return reinterpret_cast<quintptr>(p); }
+    QModelIndex parent() const { return QModelIndex(); }
+    QModelIndex sibling(int row, int column) const { return QModelIndex(row, column); }
+    GenericValue data(int role = 0) const { return GenericValue(); }
+    bool operator<(const QModelIndex& o) const {
+        if (r != o.r) return r < o.r;
+        if (c != o.c) return c < o.c;
+        return p < o.p;
+    }
+    bool operator==(const QModelIndex& o) const {
+        return r == o.r && c == o.c && p == o.p;
+    }
+    bool operator!=(const QModelIndex& o) const {
+        return !(*this == o);
+    }
+};
+
+using QModelIndexList = std::vector<QModelIndex>;
+
+class QAbstractItemModel {
+public:
+    virtual ~QAbstractItemModel() = default;
+    virtual int rowCount(const QModelIndex& parent = QModelIndex()) const { return 0; }
+    virtual int columnCount(const QModelIndex& parent = QModelIndex()) const { return 0; }
+    virtual QModelIndex index(int row, int column, const QModelIndex& parent = QModelIndex()) const { return QModelIndex(row, column); }
+    virtual bool hasIndex(int row, int col, const QModelIndex& parent = QModelIndex()) const { return row >= 0 && col >= 0; }
+    virtual QModelIndex parent(const QModelIndex& child) const { return QModelIndex(); }
+    virtual GenericValue data(const QModelIndex& index, int role = 0) const { return GenericValue(); }
+    virtual bool setData(const QModelIndex& index, const GenericValue& value, int role = 0) { return false; }
+    virtual QModelIndex mapToSource(const QModelIndex& proxyIndex) const { return proxyIndex; }
+    virtual QModelIndex mapFromSource(const QModelIndex& sourceIndex) const { return sourceIndex; }
+    virtual void sort(int column, int order = 0) {}
+    virtual void invalidate() {}
+    virtual void layoutChanged() {}
+    virtual bool removeRow(int row, const QModelIndex& parent = QModelIndex()) { return true; }
+};
+
+class QSortFilterProxyModel : public QAbstractItemModel {
+public:
+    QAbstractItemModel* src_model = nullptr;
+    virtual void setSourceModel(QAbstractItemModel* sourceModel) { src_model = sourceModel; }
+    virtual QAbstractItemModel* sourceModel() const { return src_model; }
+    virtual bool filterAcceptsRow(int source_row, const QModelIndex& source_parent) const { return true; }
+    virtual bool lessThan(const QModelIndex& source_left, const QModelIndex& source_right) const { return false; }
+    virtual void setFilterFixedString(const QString&) {}
+    virtual void setFilterRegularExpression(const QString&) {}
+    virtual QRegularExpression filterRegularExpression() const { return QRegularExpression(); }
+    virtual void setFilterCaseSensitivity(int) {}
+    virtual void setSortCaseSensitivity(int) {}
+    virtual void setFilterKeyColumn(int) {}
+    virtual int filterKeyColumn() const { return 0; }
+    virtual int filterRole() const { return 0; }
+    virtual void setRecursiveFilteringEnabled(bool) {}
+    virtual void setDynamicSortFilter(bool) {}
+    virtual void invalidate() {}
+    virtual void sort(int, int = 0) {}
+};
+
+class QStandardItem {
+public:
+    QString txt;
+    GenericValue val;
+    QStandardItem() = default;
+    QStandardItem(const QString& text) : txt(text) {}
+    QString text() const { return txt; }
+    void setText(const QString& text) { txt = text; }
+    void setTextAlignment(int) {}
+    GenericValue data(int role = 0) const { return val; }
+    void setData(const GenericValue& v, int role = 0) { val = v; }
+    void appendRow(QStandardItem* item) {}
+    void appendRow(const std::vector<QStandardItem*>& items) {}
+    void setEditable(bool) {}
+    void setSelectable(bool) {}
+    void setEnabled(bool) {}
+    int rowCount() const { return 0; }
+    QStandardItem* child(int row, int column = 0) const { return nullptr; }
+};
+
+class QStandardItemModel : public QAbstractItemModel {
+public:
+    std::vector<QStandardItem*> items;
+    QStandardItemModel(QWidget* parent = nullptr) {}
+    QStandardItemModel(int rows, int cols, QWidget* parent = nullptr) {}
+    void appendRow(QStandardItem* item) { items.push_back(item); }
+    void appendRow(const std::vector<QStandardItem*>& its) {}
+    void clear() { items.clear(); }
+    QStandardItem* item(int row, int col = 0) const { return (row >= 0 && row < static_cast<int>(items.size())) ? items[row] : nullptr; }
+    QStandardItem* invisibleRootItem() const { static QStandardItem root; return &root; }
+    void setHorizontalHeaderLabels(const QStringList&) {}
+    void setHorizontalHeaderItem(int, QStandardItem*) {}
+};
+
+inline QStandardItemModel* create_table_model(const std::vector<std::vector<std::wstring>>&) {
+    return new QStandardItemModel();
+}
+inline QStandardItemModel* create_table_model(const std::vector<std::wstring>&, const std::vector<std::wstring>&) {
+    return new QStandardItemModel();
+}
+
+class QStringListModel : public QAbstractItemModel {
+public:
+    QStringList lst;
+    QStringListModel(QWidget* parent = nullptr) {}
+    QStringListModel(const QStringList& strings, QWidget* parent = nullptr) : lst(strings) {}
+    void setStringList(const QStringList& strings) { lst = strings; }
+    QStringList stringList() const { return lst; }
+    QModelIndex index(int row, int col = 0, const QModelIndex& parent = QModelIndex()) const {
+        return QModelIndex(row, col);
+    }
+};
+
+class QItemSelectionModel {
+public:
+    enum SelectionFlag {
+        NoUpdate = 0x0000,
+        Clear = 0x0001,
+        Select = 0x0002,
+        Deselect = 0x0004,
+        Toggle = 0x0008,
+        Current = 0x0010,
+        Rows = 0x0020,
+        Columns = 0x0040,
+        SelectCurrent = Select | Current,
+        ToggleCurrent = Toggle | Current,
+        ClearAndSelect = Clear | Select
+    };
+    QModelIndex currentIndex() const { return QModelIndex(); }
+    void setCurrentIndex(const QModelIndex&, int = 0) {}
+    void select(const QModelIndex&, int = 0) {}
+    void clearSelection() {}
+    bool hasSelection() const { return false; }
+    QModelIndexList selectedRows(int = 0) const { return {}; }
+    QModelIndexList selectedIndexes() const { return {}; }
+};
+
+class QAbstractItemView : public QWidget {
+public:
+    enum SelectionMode { SingleSelection = 1, MultiSelection = 2, ExtendedSelection = 3 };
+    enum SelectionBehavior { SelectItems = 0, SelectRows = 1, SelectColumns = 2 };
+    enum EditTrigger { NoEditTriggers = 0, CurrentChanged = 1, DoubleClicked = 2 };
+    enum ScrollHint { EnsureVisible = 0, PositionAtTop = 1, PositionAtBottom = 2, PositionAtCenter = 3 };
+    enum ScrollMode { ScrollPerItem, ScrollPerPixel };
+
+    static inline void* activated = nullptr;
+    static inline void* clicked = nullptr;
+    static inline void* pressed = nullptr;
+
+    QAbstractItemModel* mdl = nullptr;
+    QItemSelectionModel sel_model;
+    QAbstractItemView(QWidget* parent = nullptr) : QWidget(parent) {}
+    void setParent(QWidget*) {}
+    QWidget* viewport() { return this; }
+    virtual void setModel(QAbstractItemModel* model) { mdl = model; }
+    virtual QAbstractItemModel* model() const { return mdl; }
+    virtual QItemSelectionModel* selectionModel() { return &sel_model; }
+    virtual void setCurrentIndex(const QModelIndex&) {}
+    virtual QModelIndex currentIndex() const { return QModelIndex(); }
+    virtual void scrollTo(const QModelIndex&, int = 0) {}
+    virtual void scrollToTop() {}
+    virtual void scrollToBottom() {}
+    virtual void setSelectionMode(int) {}
+    virtual void setSelectionBehavior(int) {}
+    virtual void setEditTriggers(int) {}
+    virtual void setVerticalScrollMode(ScrollMode) {}
+    virtual void setVerticalScrollMode(int) {}
+    virtual void setHorizontalScrollMode(ScrollMode) {}
+    virtual void setHorizontalScrollMode(int) {}
+};
+
+class QListView : public QAbstractItemView {
+public:
+    static inline void* pressed = nullptr;
+    static inline void* clicked = nullptr;
+    QListView(QWidget* parent = nullptr) : QAbstractItemView(parent) {}
+};
+
+class QHeaderView : public QWidget {
+public:
+    enum ResizeMode { Interactive, Fixed, Stretch, ResizeToContents };
+    QHeaderView(int = 0, QWidget* parent = nullptr) : QWidget(parent) {}
+    void setSectionResizeMode(int, int) {}
+    void setSectionResizeMode(int, ResizeMode) {}
+    void setSectionResizeMode(ResizeMode mode) { setSectionResizeMode(0, mode); }
+    void setStretchLastSection(bool) {}
+    void hide() {}
+    void show() {}
+    void setVisible(bool) {}
+    void setResizeContentsPrecision(int) {}
+    void resizeSections(int = 0) {}
+};
+
+class QTreeView : public QAbstractItemView {
+public:
+    QHeaderView hdr;
+    QTreeView(QWidget* parent = nullptr) : QAbstractItemView(parent) {}
+    QHeaderView* header() { return &hdr; }
+    void expandAll() {}
+    void collapseAll() {}
+    void expand(const QModelIndex&) {}
+    void collapse(const QModelIndex&) {}
+    void setHeaderHidden(bool) {}
+    void resizeColumnToContents(int) {}
+    bool isExpanded(const QModelIndex&) const { return false; }
+};
+
+class QTableView : public QAbstractItemView {
+public:
+    QHeaderView hor_hdr;
+    QHeaderView vert_hdr;
+    QTableView(QWidget* parent = nullptr) : QAbstractItemView(parent) {}
+    QHeaderView* horizontalHeader() { return &hor_hdr; }
+    QHeaderView* verticalHeader() { return &vert_hdr; }
+    void setWordWrap(bool) {}
+};
+
+class QListWidget : public QListView {
+public:
+    QListWidget(QWidget* parent = nullptr) : QListView(parent) {}
+    void addItem(const QString&) {}
+    void clear() {}
+    int count() const { return 0; }
+};
+
+class QLineEdit : public QWidget {
+public:
+    enum EchoMode { Normal, NoEcho, Password, PasswordEchoOnEdit };
+    static inline void* textEdited = nullptr;
+    static inline void* textChanged = nullptr;
+    QString txt;
+    QLineEdit(QWidget* parent = nullptr) : QWidget(parent) {}
+    QLineEdit(const QString& s, QWidget* parent = nullptr) : QWidget(parent), txt(s) {}
+    void setEchoMode(EchoMode) {}
+    QString text() const { return txt; }
+    void setText(const QString& s) { txt = s; }
+    void selectAll() {}
+    void clear() { txt.clear(); }
+    void setPlaceholderText(const QString&) {}
+    bool hasSelectedText() const { return false; }
+    int cursorPosition() const { return static_cast<int>(txt.size()); }
+    void setCursorPosition(int) {}
+    void cursorWordBackward(bool = false) {}
+    void cursorWordForward(bool = false) {}
+    void end(bool = false) {}
+    void home(bool = false) {}
+    void del() {}
+    void cursorForward(bool = false, int = 1) {}
+    void cursorBackward(bool = false, int = 1) {}
+};
+
+class QTextEdit : public QWidget {
+public:
+    QString txt;
+    QTextEdit(QWidget* parent = nullptr) : QWidget(parent) {}
+    QString toPlainText() const { return txt; }
+    void setPlainText(const QString& s) { txt = s; }
+    void setText(const QString& s) { txt = s; }
+    void setHtml(const QString& html) { txt = html; }
+    void setReadOnly(bool) {}
+    void clear() { txt.clear(); }
+};
+
+class QLabel : public QWidget {
+public:
+    QString txt;
+    QLabel(QWidget* parent = nullptr) : QWidget(parent) {}
+    QLabel(const QString& text, QWidget* parent = nullptr) : QWidget(parent), txt(text) {}
+    void setText(const QString& text) { txt = text; }
+    QString text() const { return txt; }
+    void clear() { txt.clear(); }
+    void setMaximumWidth(int) {}
+    void adjustSize() {}
+    void setPixmap(const RawPixmap&) {}
+    void setAlignment(int) {}
+    void setWordWrap(bool) {}
+    void setMargin(int) {}
+};
+
+class QPushButton : public QWidget {
+public:
+    QString txt;
+    QPushButton(QWidget* parent = nullptr) : QWidget(parent) {}
+    QPushButton(const QString& text, QWidget* parent = nullptr) : QWidget(parent), txt(text) {}
+    void setText(const QString& text) { txt = text; }
+    QString text() const { return txt; }
+};
+
+class QCheckBox : public QWidget {
+public:
+    bool checked = false;
+    QCheckBox(QWidget* parent = nullptr) : QWidget(parent) {}
+    QCheckBox(const QString&, QWidget* parent = nullptr) : QWidget(parent) {}
+    bool isChecked() const { return checked; }
+    void setChecked(bool c) { checked = c; }
+};
+
+class QSlider : public QWidget {
+public:
+    int val = 0;
+    QSlider(QWidget* parent = nullptr) : QWidget(parent) {}
+    QSlider(int = 0, QWidget* parent = nullptr) : QWidget(parent) {}
+    int value() const { return val; }
+    void setValue(int v) { val = v; }
+    void setRange(int, int) {}
+    void setSingleStep(int) {}
+};
+
+class QScrollBar : public QWidget {
+public:
+    int val = 0;
+    int minimum_val = 0;
+    int maximum_val = 100;
+    static inline void* actionTriggered = nullptr;
+    QScrollBar(QWidget* parent = nullptr) : QWidget(parent) {}
+    int value() const { return val; }
+    void setValue(int v) { val = v; }
+    void setRange(int mn, int mx) { minimum_val = mn; maximum_val = mx; }
+    void setMinimum(int v) { minimum_val = v; }
+    void setMaximum(int v) { maximum_val = v; }
+    int maximum() const { return maximum_val; }
+    int minimum() const { return minimum_val; }
+    void setSingleStep(int) {}
+    void setPageStep(int) {}
+};
+
+class QLayout : public QWidget {
+public:
+    void addWidget(QWidget*, int = 0, int = 0) {}
+    void removeWidget(QWidget*) {}
+    void setContentsMargins(int, int, int, int) {}
+    void setSpacing(int) {}
+};
+
+class QBoxLayout : public QLayout {
+public:
+    enum Direction { LeftToRight, RightToLeft, TopToBottom, BottomToTop };
+    QBoxLayout(Direction, QWidget* parent = nullptr) {}
+    void addLayout(QLayout*) {}
+    void addStretch(int = 0) {}
+    void addWidget(QWidget*, int = 0, int = 0) {}
+};
+
+class QVBoxLayout : public QBoxLayout {
+public:
+    QVBoxLayout(QWidget* parent = nullptr) : QBoxLayout(TopToBottom, parent) {}
+};
+
+class QHBoxLayout : public QBoxLayout {
+public:
+    QHBoxLayout(QWidget* parent = nullptr) : QBoxLayout(LeftToRight, parent) {}
+};
+
+class QStackedWidget : public QWidget {
+public:
+    QStackedWidget(QWidget* parent = nullptr) : QWidget(parent) {}
+    int addWidget(QWidget*) { return 0; }
+    void setCurrentIndex(int) {}
+    void setCurrentWidget(QWidget*) {}
+    int currentIndex() const { return 0; }
+};
+
+class QScroller {
+public:
+    enum ScrollerGestureType { TouchGesture, LeftMouseButtonGesture, RightMouseButtonGesture, MiddleMouseButtonGesture };
+    static void grabGesture(QWidget*, int = 0) {}
+};
+
+class QSizePolicy {
+public:
+    enum Policy { Fixed, Minimum, Maximum, Preferred, Expanding, MinimumExpanding, Ignored };
+    QSizePolicy() = default;
+    QSizePolicy(Policy, Policy) {}
+};
+
+class QPalette {
+public:
+    enum ColorRole { Window, WindowText, Base, AlternateBase, ToolTipBase, ToolTipText, Text, Button, ButtonText, BrightText, Highlight, HighlightedText };
+    QColor color(ColorRole) const { return QColor(); }
+    void setColor(ColorRole, const QColor&) {}
+};
+
+class QFileSystemModel : public QAbstractItemModel {
+public:
+    QFileSystemModel(QWidget* parent = nullptr) {}
+    QModelIndex setRootPath(const QString&) { return QModelIndex(); }
+    QString filePath(const QModelIndex&) const { return QString(); }
+};
+
+class QColorDialog : public QWidget {
+public:
+    enum ColorDialogOption { ShowAlphaChannel = 0x00000001, NoButtons = 0x00000002, DontUseNativeDialog = 0x00000004 };
+    static inline void* colorSelected = nullptr;
+    static inline void* finished = nullptr;
+    QColorDialog(QWidget* parent = nullptr) : QWidget(parent) {}
+    void setOption(ColorDialogOption, bool = true) {}
+    static QColor getColor(const QColor& initial = QColor(), QWidget* parent = nullptr, const QString& title = QString()) {
+        return initial;
+    }
+};
+
+class QFileDialog : public QWidget {
+public:
+    QFileDialog(QWidget* parent = nullptr, const QString& = "", const QString& = "", const QString& = "") : QWidget(parent) {}
+    void setDirectory(const QString&) {}
+    bool exec() { return false; }
+    QStringList selectedFiles() const { return QStringList(); }
+    static QString getExistingDirectory(QWidget* = nullptr, const QString& = "", const QString& = "") { return QString(); }
+    static QString getOpenFileName(QWidget* = nullptr, const QString& = "", const QString& = "", const QString& = "") { return QString(); }
+    static QString getSaveFileName(QWidget* = nullptr, const QString& = "", const QString& = "", const QString& = "") { return QString(); }
+};
+
+class QQuickWidget : public QWidget {
+public:
+    QQuickWidget(QWidget* parent = nullptr) : QWidget(parent) {}
+};
+
+class TouchTextEdit : public QWidget {
+public:
+    static inline void* confirmed = nullptr;
+    static inline void* cancelled = nullptr;
+    QString text() const { return QString(); }
+    void setText(const QString&) {}
+    template<typename... Args>
+    TouchTextEdit(Args&&...) {}
+    template<typename... Args>
+    void set_text(Args&&...) {}
+};
+
+class TouchSlider : public QWidget {
+public:
+    static inline void* itemSelected = nullptr;
+    static inline void* canceled = nullptr;
+    template<typename... Args> TouchSlider(Args&&...) {}
+};
+class TouchConfigMenu : public QWidget { public: template<typename... Args> TouchConfigMenu(Args&&...) {} };
+
+class TouchCheckbox : public QWidget {
+public:
+    static inline void* itemSelected = nullptr;
+    static inline void* canceled = nullptr;
+    template<typename... Args> TouchCheckbox(Args&&...) {}
+};
+
+class TouchListView : public QWidget {
+public:
+    QSortFilterProxyModel* proxy_model = nullptr;
+    static inline void* itemSelected = nullptr;
+    static inline void* itemDeleted = nullptr;
+    static inline void* canceled = nullptr;
+    template<typename... Args>
+    TouchListView(Args&&...) {
+        proxy_model = new QSortFilterProxyModel();
+    }
+    void update_model() {}
+};
+
+class TouchCopyOptions : public QWidget {
+public:
+    static inline void* copyClicked = nullptr;
+    static inline void* searchClicked = nullptr;
+    static inline void* scholarClicked = nullptr;
+    static inline void* googleClicked = nullptr;
+    static inline void* highlightClicked = nullptr;
+    static inline void* downloadClicked = nullptr;
+    static inline void* smartJumpClicked = nullptr;
+    template<typename... Args> TouchCopyOptions(Args&&...) {}
+};
+
+class TouchRectangleSelectUI : public QWidget {
+public:
+    static inline void* rectangleSelected = nullptr;
+    template<typename... Args> TouchRectangleSelectUI(Args&&...) {}
+};
+
+class TouchRangeSelectUI : public QWidget {
+public:
+    static inline void* rangeSelected = nullptr;
+    static inline void* rangeCanceled = nullptr;
+    template<typename... Args> TouchRangeSelectUI(Args&&...) {}
+};
+
+class TouchPageSelector : public QWidget {
+public:
+    static inline void* pageSelected = nullptr;
+    template<typename... Args> TouchPageSelector(Args&&...) {}
+};
+
+class TouchMainMenu : public QWidget {
+public:
+    static inline void* fullscreenClicked = nullptr;
+    static inline void* selectTextClicked = nullptr;
+    static inline void* openNewDocClicked = nullptr;
+    static inline void* openPrevDocClicked = nullptr;
+    static inline void* highlightsClicked = nullptr;
+    static inline void* tocClicked = nullptr;
+    static inline void* bookmarksClicked = nullptr;
+    static inline void* hintClicked = nullptr;
+    static inline void* commandsClicked = nullptr;
+    static inline void* drawingModeClicked = nullptr;
+    static inline void* settingsClicked = nullptr;
+    static inline void* rulerModeClicked = nullptr;
+    static inline void* searchClicked = nullptr;
+    static inline void* addBookmarkClicked = nullptr;
+    static inline void* portalClicked = nullptr;
+    static inline void* deletePortalClicked = nullptr;
+    static inline void* globalBookmarksClicked = nullptr;
+    static inline void* globalHighlightsClicked = nullptr;
+    static inline void* ttsClicked = nullptr;
+    static inline void* horizontalLockClicked = nullptr;
+    static inline void* darkColorschemeClicked = nullptr;
+    static inline void* lightColorschemeClicked = nullptr;
+    static inline void* customColorschemeClicked = nullptr;
+    static inline void* downloadPaperClicked = nullptr;
+    static inline void* fitToPageWidthClicked = nullptr;
+    static inline void* gotoPageClicked = nullptr;
+    template<typename... Args> TouchMainMenu(Args&&...) {}
+};
+
+class TouchSearchButtons : public QWidget {
+public:
+    static inline void* nextPressed = nullptr;
+    static inline void* previousPressed = nullptr;
+    static inline void* initialPressed = nullptr;
+    template<typename... Args> TouchSearchButtons(Args&&...) {}
+};
+
+class TouchDeleteButton : public QWidget { public: template<typename... Args> TouchDeleteButton(Args&&...) {} };
+
+class TouchHighlightButtons : public QWidget {
+public:
+    TouchHighlightButtons* highlight_buttons = this;
+    static inline void* deletePressed = nullptr;
+    static inline void* editPressed = nullptr;
+    static inline void* changeColorPressed = nullptr;
+    template<typename... Args>
+    TouchHighlightButtons(Args&&...) {}
+    void setHighlightType(char) {}
+    void setHighlightType(int) {}
+};
+
+class TouchAudioButtons : public QWidget {
+public:
+    static inline void* playPressed = nullptr;
+    static inline void* stopPressed = nullptr;
+    static inline void* pausePressed = nullptr;
+    static inline void* rateChanged = nullptr;
+    void set_rate(float) {}
+    void set_rate(double) {}
+    void set_playing() {}
+    void set_paused(bool = true) {}
+    template<typename... Args>
+    TouchAudioButtons(Args&&...) {}
+};
+
+class TouchDrawControls : public QWidget {
+public:
+    TouchDrawControls* controls_ui = this;
+    static inline void* exitDrawModePressed = nullptr;
+    static inline void* changeColorPressed = nullptr;
+    static inline void* enablePenDrawModePressed = nullptr;
+    static inline void* screenshotPressed = nullptr;
+    static inline void* saveScratchpadPressed = nullptr;
+    static inline void* loadScratchpadPressed = nullptr;
+    static inline void* movePressed = nullptr;
+    static inline void* toggleScratchpadPressed = nullptr;
+    static inline void* disablePenDrawModePressed = nullptr;
+    static inline void* eraserPressed = nullptr;
+    static inline void* penSizeChanged = nullptr;
+    template<typename... Args>
+    TouchDrawControls(Args&&...) {}
+    void set_scratchpad_mode(bool) {}
+    void set_pen_size(float) {}
+};
+
+class TouchMacroEditor : public QWidget {
+public:
+    static inline void* macroConfirmed = nullptr;
+    static inline void* canceled = nullptr;
+    template<typename... Args> TouchMacroEditor(Args&&...) {}
+};
+
+class TouchGenericButtons : public QWidget {
+public:
+    static inline void* buttonPressed = nullptr;
+    template<typename... Args>
+    TouchGenericButtons(Args&&...) {}
+};
+
+class TouchMarkSelector : public QWidget {
+public:
+    static inline void* onMarkSelected = nullptr;
+    template<typename... Args> TouchMarkSelector(Args&&...) {}
+};
+
+class TouchSettings : public QWidget { public: template<typename... Args> TouchSettings(Args&&...) {} };
+
+inline QWidget* focusWidget() { return nullptr; }
+
+void split_root_file(std::string path, std::string& out_root, std::string& out_partial);
+
+inline void split_root_file(const QString& path, QString& out_root, QString& out_partial) {
+    std::string r, p;
+    ::split_root_file(path.toStdString(), r, p);
+    out_root = QString::fromStdString(r);
+    out_partial = QString::fromStdString(p);
+}
+
+class NullTextToSpeechHandler;
+using QtTextToSpeechHandler = NullTextToSpeechHandler;

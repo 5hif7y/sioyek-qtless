@@ -1,10 +1,10 @@
 #pragma once
 
-#include <qpoint.h>
 #include <mupdf/fitz.h>
-#include <qopengl.h>
+#include <epoxy/gl.h>
 #include <algorithm>
 #include <cmath>
+#include <type_traits>
 
 class Document;
 class DocumentView;
@@ -75,7 +75,10 @@ struct WindowPos {
     WindowPos(float x_, float y_);
     WindowPos(int x_, int y_);
     WindowPos();
-    WindowPos(QPoint pos);
+
+    template<typename P, typename = std::void_t<decltype(std::declval<P>().x()), decltype(std::declval<P>().y())>,
+             typename = std::enable_if_t<!std::is_same_v<std::decay_t<P>, WindowPos>>>
+    WindowPos(const P& p) : x(static_cast<int>(p.x())), y(static_cast<int>(p.y())) {}
 
     DocumentPos to_document(DocumentView* document_view);
     AbsoluteDocumentPos to_absolute(DocumentView* document_view);
@@ -229,11 +232,6 @@ bool are_same(const AbsoluteDocumentPos& lhs, const AbsoluteDocumentPos& rhs);
 template<typename T, int dim>
 struct Vec {
     T values[dim];
-
-    Vec(const QPoint& p) {
-        values[0] = p.x();
-        values[1] = p.y();
-    }
 
     Vec(const NormalizedWindowPos& p) {
         values[0] = p.x;

@@ -1,4 +1,3 @@
-#include <QtCore/qcontainerfwd.h>
 #include <cstdlib>
 #include <deque>
 #include <iostream>
@@ -7,20 +6,13 @@
 #include <fstream>
 #include <sstream>
 
-#include <qjsondocument.h>
-#include <QKeyEvent>
-#include <qstring.h>
-#include <qstringlist.h>
-#include <qlocalsocket.h>
-#include <qfileinfo.h>
-#include <qclipboard.h>
-#include <qguiapplication.h>
-
+#include "compat.h"
 #include "coordinates.h"
 #include "utils.h"
 #include "input.h"
 #include "main_widget.h"
 #include "ui.h"
+#include "config.h"
 #include "document.h"
 #include "document_view.h"
 
@@ -8278,6 +8270,7 @@ std::string InputHandler::get_key_name_from_key_code(int key_code) const {
     else {
         return "UNK";
     }
+    return "UNK";
 }
 
 std::string InputHandler::get_key_string_from_tree_node_sequence(const std::vector<InputParseTreeNode*> seq) const {

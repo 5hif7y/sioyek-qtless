@@ -5,12 +5,38 @@
 #include <string>
 #include <variant>
 #include <mupdf/fitz.h>
-//#include <gl/glew.h>
-#include <qopengl.h>
-#include <variant>
-#include <qjsonobject.h>
-#include <qdatetime.h>
-#include <qpixmap.h>
+#include <ctime>
+#include <epoxy/gl.h>
+#include "simple_json.h"
+#include "compat.h"
+
+using DbValue = std::variant<int, int64_t, double, float, char, std::string, std::wstring>;
+
+struct RawPixmap {
+    int w = 0;
+    int h = 0;
+    float dpr = 1.0f;
+    std::vector<uint8_t> samples;
+    unsigned int texture_id = 0;
+
+    RawPixmap() = default;
+    // Width/height pair, mirroring QPixmap(int, int).
+    RawPixmap(int width, int height) : w(width), h(height), samples(w * h * 4, 255) {}
+    template<typename SizeT>
+    RawPixmap(const SizeT& s) : w(s.width()), h(s.height()), samples(w * h * 4, 255) {}
+    template<typename RectT>
+    RawPixmap copy(const RectT& r) const { return *this; }
+    template<typename StringT>
+    bool save(const StringT& path) const { return true; }
+    template<typename ImageT>
+    static RawPixmap fromImage(const ImageT& img) { return RawPixmap(); }
+
+    int width() const { return w; }
+    int height() const { return h; }
+    float devicePixelRatio() const { return dpr; }
+    void setDevicePixelRatio(float r) { dpr = r; }
+};
+
 
 #include "coordinates.h"
 
@@ -57,16 +83,16 @@ struct Annotation {
     std::string modification_time;
     std::string uuid;
 
-    virtual QJsonObject to_json(std::string doc_checksum) const = 0;
-    virtual void  add_to_tuples(std::vector<std::pair<std::string, QVariant>>& tuples) = 0;
-    virtual std::vector<std::pair<std::string, QVariant>> to_tuples();
-    virtual void from_json(const QJsonObject& json_object) = 0;
+    virtual JsonObject to_json(std::string doc_checksum) const = 0;
+    virtual void  add_to_tuples(std::vector<std::pair<std::string, DbValue>>& tuples) = 0;
+    virtual std::vector<std::pair<std::string, DbValue>> to_tuples();
+    virtual void from_json(const JsonObject& json_object) = 0;
 
-    void add_metadata_to_json(QJsonObject& obj) const;
-    void load_metadata_from_json(const QJsonObject& obj);
+    void add_metadata_to_json(JsonObject& obj) const;
+    void load_metadata_from_json(const JsonObject& obj);
 
-    QDateTime get_creation_datetime() const;
-    QDateTime get_modification_datetime() const;
+    time_t get_creation_datetime() const;
+    time_t get_modification_datetime() const;
 
     void update_creation_time();
     void update_modification_time();
@@ -83,9 +109,9 @@ struct Mark : Annotation {
     std::optional<float> x_offset = {};
     std::optional<float> zoom_level = {};
 
-    QJsonObject to_json(std::string doc_checksum) const;
-    void from_json(const QJsonObject& json_object);
-    void add_to_tuples(std::vector<std::pair<std::string, QVariant>>& tuples) override;
+    JsonObject to_json(std::string doc_checksum) const;
+    void from_json(const JsonObject& json_object);
+    void add_to_tuples(std::vector<std::pair<std::string, DbValue>>& tuples) override;
 };
 
 /*
@@ -107,9 +133,9 @@ struct BookMark : Annotation {
     AbsoluteDocumentPos begin_pos();
     AbsoluteDocumentPos end_pos();
     AbsoluteRect rect();
-    QJsonObject to_json(std::string doc_checksum) const;
-    void from_json(const QJsonObject& json_object);
-    void add_to_tuples(std::vector<std::pair<std::string, QVariant>>& tuples) override;
+    JsonObject to_json(std::string doc_checksum) const;
+    void from_json(const JsonObject& json_object);
+    void add_to_tuples(std::vector<std::pair<std::string, DbValue>>& tuples) override;
     float get_y_offset() const;
 
     bool is_freetext() const;
@@ -128,9 +154,9 @@ struct Highlight : Annotation {
     char type;
     std::vector<AbsoluteRect> highlight_rects;
 
-    QJsonObject to_json(std::string doc_checksum) const;
-    void add_to_tuples(std::vector<std::pair<std::string, QVariant>>& tuples) override;
-    void from_json(const QJsonObject& json_object);
+    JsonObject to_json(std::string doc_checksum) const;
+    void add_to_tuples(std::vector<std::pair<std::string, DbValue>>& tuples) override;
+    void from_json(const JsonObject& json_object);
 
 };
 
@@ -184,7 +210,7 @@ struct FreehandDrawing {
 };
 
 struct PixmapDrawing {
-    QPixmap pixmap;
+    RawPixmap pixmap;
     AbsoluteRect rect;
 };
 
@@ -249,9 +275,9 @@ struct Portal : Annotation {
 
     bool is_visible() const;
 
-    QJsonObject to_json(std::string doc_checksum) const;
-    void from_json(const QJsonObject& json_object);
-    void add_to_tuples(std::vector<std::pair<std::string, QVariant>>& tuples) override;
+    JsonObject to_json(std::string doc_checksum) const;
+    void from_json(const JsonObject& json_object);
+    void add_to_tuples(std::vector<std::pair<std::string, DbValue>>& tuples) override;
 
     AbsoluteRect get_rectangle() const;
 };

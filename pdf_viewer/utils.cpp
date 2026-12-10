@@ -1,9 +1,9 @@
-//#include <Windows.h>
 #include <cwctype>
-
-#ifdef SIOYEK_ANDROID
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
-#endif
+#include <filesystem>
+#include <random>
 
 #include <cmath>
 #include <cassert>
@@ -14,31 +14,8 @@
 #include <sstream>
 #include <algorithm>
 #include <string>
-#include <qclipboard.h>
-#include <qguiapplication.h>
-#include <qprocess.h>
-#include <qdesktopservices.h>
-#include <qurl.h>
-#include <qmessagebox.h>
-#include <qbytearray.h>
-#include <qdatastream.h>
-#include <qstringlist.h>
-#include <qcommandlineparser.h>
-#include <qdir.h>
-#include <qurl.h>
-#include <qnetworkaccessmanager.h>
-#include <qnetworkrequest.h>
-#include <qnetworkreply.h>
-#include <qscreen.h>
-#include <qjsonarray.h>
-#include <quuid.h>
-#include <qjsondocument.h>
+#include <SDL.h>
 #include "path.h"
-
-#ifdef SIOYEK_ANDROID
-#include <QtCore/private/qandroidextras_p.h>
-#include <qjniobject.h>
-#endif
 
 #include <mupdf/pdf.h>
 
@@ -53,7 +30,7 @@ extern float UI_SELECTED_BACKGROUND_COLOR[3];
 extern bool NUMERIC_TAGS;
 extern bool ALWAYS_COPY_SELECTED_TEXT;
 
-extern QString EPUB_TEMPLATE;
+extern std::string EPUB_TEMPLATE;
 extern float EPUB_LINE_SPACING;
 extern float EPUB_WIDTH;
 extern float EPUB_HEIGHT;
@@ -79,7 +56,7 @@ extern bool VERBOSE;
 
 extern QString global_font_family;
 
-#ifdef Q_OS_WIN
+#ifdef _WIN32
 #include <windows.h>
 #endif
 
@@ -94,32 +71,27 @@ std::wstring to_lower(const std::wstring& inp) {
 
 std::wstring get_path_extras_file_name(const std::wstring& path_) {
     Path path = Path(path_);
-    QString filename = QString::fromStdWString(path.filename().value());
-    QString drawing_file_name = filename + ".sioyek.extras";
-    std::wstring extras_file_path = path.file_parent().slash(drawing_file_name.toStdWString()).get_path();
+    std::wstring filename = path.filename().value();
+    std::wstring drawing_file_name = filename + L".sioyek.extras";
+    std::wstring extras_file_path = path.file_parent().slash(drawing_file_name).get_path();
     return extras_file_path;
 }
 
 void get_path_epub_size(const std::wstring& path, float* out_width, float* out_height) {
-    QString extras_file_path = QString::fromStdWString(get_path_extras_file_name(path));
-    QFileInfo extras_file_info(extras_file_path);
-
+    std::wstring extras_file_path = get_path_extras_file_name(path);
     float width = EPUB_WIDTH;
     float height = EPUB_HEIGHT;
 
-    if (extras_file_info.exists()) {
-        QFile extras_file(extras_file_path);
-        if (extras_file.open(QIODevice::ReadOnly)) {
-            QByteArray data = extras_file.readAll();
-            QJsonDocument doc = QJsonDocument::fromJson(data);
-            QJsonObject object = doc.object();
-            if (object.find("epub_width") != object.end()) {
-                width = object["epub_width"].toDouble();
-                height = object["epub_height"].toDouble();
-
-            }
-            extras_file.close();
+    std::ifstream extras_file(utf8_encode(extras_file_path));
+    if (extras_file.is_open()) {
+        std::string data((std::istreambuf_iterator<char>(extras_file)), std::istreambuf_iterator<char>());
+        JsonDocument doc = JsonDocument::fromJson(data);
+        JsonObject object = doc.object();
+        if (object.find("epub_width") != object.end()) {
+            width = static_cast<float>(object["epub_width"].toDouble());
+            height = static_cast<float>(object["epub_height"].toDouble());
         }
+        extras_file.close();
     }
 
     *out_width = width;
@@ -149,38 +121,6 @@ TocNode* get_toc_node_from_indices_helper(const std::vector<TocNode*>& roots, co
 TocNode* get_toc_node_from_indices(const std::vector<TocNode*>& roots, const std::vector<int>& indices) {
     // Get a table of contents item by recursively indexing using `indices`
     return get_toc_node_from_indices_helper(roots, indices, indices.size() - 1);
-}
-
-
-QStandardItem* get_item_tree_from_toc_helper(const std::vector<TocNode*>& children, QStandardItem* parent, const std::vector<std::wstring>& page_labels) {
-
-    for (const auto* child : children) {
-        QStandardItem* child_item = new QStandardItem(QString::fromStdWString(child->title));
-
-        QString page_string;
-        if (child->page < page_labels.size() && page_labels[child->page].size() > 0) {
-            page_string = QString::fromStdWString(page_labels[child->page]);
-        }
-        else {
-            page_string = QString::number(child->page);
-        }
-
-        QStandardItem* page_item = new QStandardItem("[ " + page_string + " ]");
-        child_item->setData(child->page);
-        page_item->setTextAlignment(Qt::AlignVCenter | Qt::AlignRight);
-
-        get_item_tree_from_toc_helper(child->children, child_item, page_labels);
-        parent->appendRow(QList<QStandardItem*>() << child_item << page_item);
-    }
-    return parent;
-}
-
-
-QStandardItemModel* get_model_from_toc(const std::vector<TocNode*>& roots, const std::vector<std::wstring>& page_labels) {
-
-    QStandardItemModel* model = new QStandardItemModel();
-    get_item_tree_from_toc_helper(roots, model->invisibleRootItem(), page_labels);
-    return model;
 }
 
 
@@ -259,19 +199,8 @@ void rect_to_quad(fz_rect rect, float quad[8]) {
 }
 
 void copy_to_clipboard(const std::wstring& text, bool selection) {
-    auto clipboard = QGuiApplication::clipboard();
-    auto qtext = QString::fromStdWString(text);
-    if (!selection) {
-        clipboard->setText(qtext);
-    }
-    else {
-        if (ALWAYS_COPY_SELECTED_TEXT) {
-            clipboard->setText(qtext);
-        }
-        else {
-            clipboard->setText(qtext, QClipboard::Selection);
-        }
-    }
+    std::string utf8 = utf8_encode(text);
+    SDL_SetClipboardText(utf8.c_str());
 }
 
 #define OPEN_KEY(parent, name, ptr) \
@@ -282,7 +211,7 @@ void copy_to_clipboard(const std::wstring& text, bool selection) {
 
 void install_app(const char* argv0)
 {
-#ifdef Q_OS_WIN
+#ifdef _WIN32
     char buf[512];
     HKEY software, classes, testpdf, dotpdf;
     HKEY shell, open, command, supported_types;
@@ -331,21 +260,9 @@ int get_f_key(std::wstring name) {
 }
 
 void show_error_message(const std::wstring& error_message) {
-    QMessageBox msgBox;
-    msgBox.setText(QString::fromStdWString(error_message));
-    msgBox.setStandardButtons(QMessageBox::Ok);
-    msgBox.setDefaultButton(QMessageBox::Ok);
-    msgBox.exec();
-}
-
-std::wstring utf8_decode(const std::string& encoded_str) {
-    return QString::fromUtf8(encoded_str).toStdWString();
-}
-
-std::string utf8_encode(const std::wstring& decoded_str) {
-    std::string res;
-    utf8::utf32to8(decoded_str.begin(), decoded_str.end(), std::back_inserter(res));
-    return res;
+    std::wcerr << L"[ERROR] " << error_message << std::endl;
+    std::string msg = utf8_encode(error_message);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Sioyek", msg.c_str(), nullptr);
 }
 
 bool is_rtl(int c) {
@@ -1153,11 +1070,13 @@ void split_key_string(std::wstring haystack, const std::wstring& needle, std::ve
 }
 
 
-void run_command(std::wstring command, QStringList parameters, bool wait) {
-
-
-#ifdef Q_OS_WIN
-    std::wstring parameters_string = parameters.join(" ").toStdWString();
+void run_command(std::wstring command, const std::vector<std::wstring>& parameters, bool wait) {
+#ifdef _WIN32
+    std::wstring parameters_string;
+    for (size_t i = 0; i < parameters.size(); i++) {
+        parameters_string += parameters[i];
+        if (i < parameters.size() - 1) parameters_string += L" ";
+    }
     SHELLEXECUTEINFO ShExecInfo = { 0 };
     ShExecInfo.cbSize = sizeof(SHELLEXECUTEINFO);
     if (wait) {
@@ -1170,7 +1089,6 @@ void run_command(std::wstring command, QStringList parameters, bool wait) {
     ShExecInfo.hwnd = NULL;
     ShExecInfo.lpVerb = NULL;
     ShExecInfo.lpFile = command.c_str();
-    ShExecInfo.lpParameters = NULL;
     ShExecInfo.lpDirectory = NULL;
     ShExecInfo.nShow = SW_HIDE;
     ShExecInfo.hInstApp = NULL;
@@ -1181,69 +1099,67 @@ void run_command(std::wstring command, QStringList parameters, bool wait) {
         WaitForSingleObject(ShExecInfo.hProcess, INFINITE);
         CloseHandle(ShExecInfo.hProcess);
     }
-
 #else
-    // todo: use setProcessChanellMode to use the same console as the parent process
-    QProcess* process = new QProcess;
-    QString qcommand = QString::fromStdWString(command);
-    QStringList qparameters;
-
-    QObject::connect(process, &QProcess::errorOccurred, [process](QProcess::ProcessError error) {
-        auto msg = process->errorString().toStdWString();
-        show_error_message(msg);
-        });
-
-    QObject::connect(process, qOverload<int, QProcess::ExitStatus >(&QProcess::finished), [process](int exit_code, QProcess::ExitStatus stat) {
-        process->deleteLater();
-        });
-
-    for (int i = 0; i < parameters.size(); i++) {
-        qparameters.append(parameters[i]);
+    std::string cmd_utf8 = utf8_encode(command);
+    std::vector<std::string> args_utf8;
+    args_utf8.push_back(cmd_utf8);
+    for (const auto& p : parameters) {
+        args_utf8.push_back(utf8_encode(p));
     }
-    //qparameters.append(QString::fromStdWString(parameters));
-
-    if (wait) {
-        process->start(qcommand, qparameters);
-        process->waitForFinished();
+    std::vector<char*> argv;
+    for (auto& a : args_utf8) {
+        argv.push_back(const_cast<char*>(a.c_str()));
     }
-    else {
-        process->startDetached(qcommand, qparameters);
+    argv.push_back(nullptr);
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        // Child process
+        execvp(argv[0], argv.data());
+        _exit(127);
+    }
+    else if (pid > 0) {
+        if (wait) {
+            int status = 0;
+            waitpid(pid, &status, 0);
+        }
     }
 #endif
-
-}
-
-
-void open_file_url(const QString& url_string, bool show_fail_message) {
-    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(url_string))) {
-        show_error_message(("Could not open address: " + url_string).toStdWString());
-    }
-}
-
-void open_file_url(const std::wstring& url_string, bool show_fail_message) {
-    QString qurl_string = QString::fromStdWString(url_string);
-    open_file_url(qurl_string, show_fail_message);
-}
-
-void open_web_url(const QString& url_string) {
-    QDesktopServices::openUrl(QUrl(url_string));
 }
 
 void open_web_url(const std::wstring& url_string) {
-    QString qurl_string = QString::fromStdWString(url_string);
-    open_web_url(qurl_string);
+#ifdef __APPLE__
+    run_command(L"open", { url_string }, false);
+#elif defined(_WIN32)
+    ShellExecuteW(NULL, L"open", url_string.c_str(), NULL, NULL, SW_SHOWNORMAL);
+#else
+    run_command(L"xdg-open", { url_string }, false);
+#endif
 }
 
+void open_file_url(const std::wstring& url_string, bool show_fail_message) {
+    open_web_url(url_string);
+}
 
 void search_custom_engine(const std::wstring& search_string, const std::wstring& custom_engine_url) {
-    QString search_string_url_encoded = QUrl::toPercentEncoding(QString::fromStdWString(search_string));
-    QString search_url;
-    if (custom_engine_url.find(L"%{search_pattern}") != std::wstring::npos) {
-        search_url = QString::fromStdWString(custom_engine_url);
-        search_url.replace("%{search_pattern}", search_string_url_encoded);
+    std::string search_utf8 = utf8_encode(search_string);
+    std::ostringstream encoded;
+    for (unsigned char c : search_utf8) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+            encoded << c;
+        } else {
+            encoded << '%' << std::uppercase << std::hex << (int)c;
+        }
+    }
+    std::wstring search_string_url_encoded = utf8_decode(encoded.str());
+    std::wstring search_url;
+    size_t pos = custom_engine_url.find(L"%{search_pattern}");
+    if (pos != std::wstring::npos) {
+        search_url = custom_engine_url;
+        search_url.replace(pos, 17, search_string_url_encoded);
     }
     else {
-        search_url = QString::fromStdWString(custom_engine_url) + search_string_url_encoded;
+        search_url = custom_engine_url + search_string_url_encoded;
     }
 
     if (search_string.size() > 0) {
@@ -1259,30 +1175,18 @@ void search_libgen(const std::wstring& search_string) {
     search_custom_engine(search_string, LIBGEN_ADDRESS);
 }
 
-
-
-//void open_url(const std::wstring& url_string) {
-//
-//	if (url_string.size() > 0) {
-//		QString qurl_string = QString::fromStdWString(url_string);
-//		open_url(qurl_string);
-//	}
-//}
-//
 void create_file_if_not_exists(const std::wstring& path) {
     std::string path_utf8 = utf8_encode(path);
-    if (!QFile::exists(QString::fromStdWString(path))) {
+    if (!std::filesystem::exists(path_utf8)) {
         std::ofstream outfile(path_utf8);
         outfile << "";
         outfile.close();
     }
 }
 
-
 void open_file(const std::wstring& path, bool show_fail_message) {
     std::wstring canon_path = get_canonical_path(path);
     open_file_url(canon_path, show_fail_message);
-
 }
 
 void get_text_from_flat_chars(const std::vector<fz_stext_char*>& flat_chars, std::wstring& string_res, std::vector<int>& indices) {
@@ -1833,35 +1737,24 @@ bool is_string_numeric_float(const std::wstring& str) {
     return true;
 }
 
-QByteArray serialize_string_array(const QStringList& string_list) {
-    QByteArray result;
-    QDataStream stream(&result, QIODevice::WriteOnly);
-    stream << static_cast<int>(string_list.size());
-    for (int i = 0; i < string_list.size(); i++) {
-        stream << string_list.at(i);
+std::string serialize_string_array(const std::vector<std::string>& string_list) {
+    JsonArray arr;
+    for (const auto& s : string_list) {
+        arr.append(s);
+    }
+    return JsonDocument(arr).toJson();
+}
+
+std::vector<std::string> deserialize_string_array(const std::string& byte_array) {
+    std::vector<std::string> result;
+    if (byte_array.empty()) return result;
+    JsonDocument doc = JsonDocument::fromJson(byte_array);
+    JsonArray arr = doc.array();
+    for (size_t i = 0; i < arr.size(); i++) {
+        result.push_back(arr.at(i).toString());
     }
     return result;
 }
-
-
-QStringList deserialize_string_array(const QByteArray& byte_array) {
-    QStringList result;
-    QDataStream stream(byte_array);
-
-    int size;
-    stream >> size;
-
-    for (int i = 0; i < size; i++) {
-        QString string;
-        stream >> string;
-        result.append(string);
-    }
-
-    return result;
-}
-
-
-
 
 char* get_argv_value(int argc, char** argv, std::string key) {
     for (int i = 0; i < argc - 1; i++) {
@@ -1896,103 +1789,9 @@ bool should_new_instance(int argc, char** argv) {
     return false;
 }
 
-QCommandLineParser* get_command_line_parser() {
-
-    QCommandLineParser* parser = new QCommandLineParser();
-
-    parser->setApplicationDescription("Sioyek is a PDF reader designed for reading research papers and technical books.");
-    //parser->addVersionOption();
-
-    //QCommandLineOption reuse_instance_option("reuse-instance");
-    //reuse_instance_option.setDescription("When opening a new file, reuse the previous instance of sioyek instead of opening a new window.");
-    //parser->addOption(reuse_instance_option);
-
-    QCommandLineOption new_instance_option("new-instance");
-    new_instance_option.setDescription("When opening a new file, create a new instance of sioyek.");
-    parser->addOption(new_instance_option);
-
-    QCommandLineOption instance_name_option("instance-name", "Select a specific sioyek instance by name.", "name");
-    parser->addOption(instance_name_option);
-
-    QCommandLineOption new_window_option("new-window");
-    new_window_option.setDescription("Open the file in a new window but within the same sioyek instance (reuses the previous window if a sioyek window with the same file already exists).");
-    parser->addOption(new_window_option);
-
-    QCommandLineOption reuse_window_option("reuse-window");
-    reuse_window_option.setDescription("Force sioyek to reuse the current window even when should_launch_new_window is set.");
-    parser->addOption(reuse_window_option);
-
-    QCommandLineOption nofocus_option("nofocus");
-    nofocus_option.setDescription("Do not bring the sioyek instance to foreground.");
-    parser->addOption(nofocus_option);
-
-    QCommandLineOption version_option("version");
-    version_option.setDescription("Print sioyek version.");
-    parser->addOption(version_option);
-
-
-    QCommandLineOption page_option("page", "Which page to open.", "page");
-    parser->addOption(page_option);
-
-    QCommandLineOption focus_option("focus-text", "Set a visual mark on line including <text>.", "focus-text");
-    parser->addOption(focus_option);
-
-    QCommandLineOption focus_page_option("focus-text-page", "Specifies the page which is used for focus-text", "focus-text-page");
-    parser->addOption(focus_page_option);
-
-
-    QCommandLineOption inverse_search_option("inverse-search", "The command to execute when performing inverse search.\
- In <command>, %1 is filled with the file name and %2 is filled with the line number.", "command");
-    parser->addOption(inverse_search_option);
-
-    QCommandLineOption command_option("execute-command", "The command to execute on running instance of sioyek", "execute-command");
-    parser->addOption(command_option);
-
-    QCommandLineOption command_data_option("execute-command-data", "Optional data for execute-command command", "execute-command-data");
-    parser->addOption(command_data_option);
-
-    QCommandLineOption forward_search_file_option("forward-search-file", "Perform forward search on file <file>. You must also include --forward-search-line to specify the line", "file");
-    parser->addOption(forward_search_file_option);
-
-    QCommandLineOption forward_search_line_option("forward-search-line", "Perform forward search on line <line>. You must also include --forward-search-file to specify the file", "line");
-    parser->addOption(forward_search_line_option);
-
-    QCommandLineOption forward_search_column_option("forward-search-column", "Perform forward search on column <column>. You must also include --forward-search-file to specify the file", "column");
-    parser->addOption(forward_search_column_option);
-
-    QCommandLineOption zoom_level_option("zoom", "Set zoom level to <zoom>.", "zoom");
-    parser->addOption(zoom_level_option);
-
-    QCommandLineOption xloc_option("xloc", "Set x position within page to <xloc>.", "xloc");
-    parser->addOption(xloc_option);
-
-    QCommandLineOption yloc_option("yloc", "Set y position within page to <yloc>.", "yloc");
-    parser->addOption(yloc_option);
-
-    QCommandLineOption window_id_option("window-id", "Apply command to window with id <window-id>", "window-id");
-    parser->addOption(window_id_option);
-
-    QCommandLineOption shared_database_path_option("shared-database-path", "Specify which file to use for shared data (bookmarks, highlights, etc.)", "path");
-    parser->addOption(shared_database_path_option);
-
-    QCommandLineOption verbose_option("verbose", "Print extra information in commnad line.");
-    parser->addOption(verbose_option);
-
-    QCommandLineOption wait_for_response_option("wait-for-response", "Wait for the command to finish before returning.");
-    parser->addOption(wait_for_response_option);
-
-    QCommandLineOption no_auto_config_option("no-auto-config", "Disables all config files except the ones next to the executable. Used mainly for testing.");
-    parser->addOption(no_auto_config_option);
-
-    parser->addHelpOption();
-
-    return parser;
-}
-
-
 std::wstring concatenate_path(const std::wstring& prefix, const std::wstring& suffix) {
     std::wstring result = prefix;
-#ifdef Q_OS_WIN
+#ifdef _WIN32
     wchar_t separator = '\\';
 #else
     wchar_t separator = '/';
@@ -2009,34 +1808,23 @@ std::wstring concatenate_path(const std::wstring& prefix, const std::wstring& su
 }
 
 std::wstring get_canonical_path(const std::wstring& path) {
-#ifdef SIOYEK_ANDROID
-    if (path.size() > 0) {
-        if (path[0] == ':') { // it is a resouce file
-            return path;
-        }
-        if (path.substr(0, 9) == L"content:/") {
-            return path;
-        }
-        else {
-            QDir dir(QString::fromStdWString(path));
-            return std::move(dir.absolutePath().toStdWString());
-        }
-    }
-    else {
-        return L"";
-    }
-#else
+    if (path.empty()) return L"";
     std::wstring expanded_path = path;
-
-    if (path.size() > 0 && path[0] == '~'){
-        expanded_path = QDir::homePath().toStdWString() + path.substr(1, path.size()-1);
+    if (path[0] == L'~') {
+        const char* home = getenv("HOME");
+        if (home) {
+            expanded_path = utf8_decode(home) + path.substr(1);
+        }
     }
-
-    QDir dir(QString::fromStdWString(expanded_path));
-    //return std::move(dir.canonicalPath().toStdWString());
-    return std::move(dir.absolutePath().toStdWString());
-#endif
-
+    try {
+        std::filesystem::path p(expanded_path);
+        if (std::filesystem::exists(p)) {
+            return std::filesystem::canonical(p).wstring();
+        }
+        return std::filesystem::absolute(p).wstring();
+    } catch (...) {
+        return expanded_path;
+    }
 }
 
 std::wstring add_redundant_dot_to_path(const std::wstring& path) {
@@ -2070,13 +1858,6 @@ float manhattan_distance(fvec2 v1, fvec2 v2) {
     return manhattan_distance(v1.x(), v1.y(), v2.x(), v2.y());
 }
 
-QWidget* get_top_level_widget(QWidget* widget) {
-    while (widget->parent() != nullptr) {
-        widget = widget->parentWidget();
-    }
-    return widget;
-}
-
 float type_name_similarity_score(std::wstring name1, std::wstring name2) {
     name1 = to_lower(name1);
     name2 = to_lower(name2);
@@ -2091,77 +1872,31 @@ float type_name_similarity_score(std::wstring name1, std::wstring name2) {
     return common_prefix_index;
 }
 
-void check_for_updates(QWidget* parent, std::string current_version) {
-
+void check_for_updates(void* parent, std::string current_version) {
     return;
-    //QString url = "https://github.com/ahrm/sioyek/releases/latest";
-    //QNetworkAccessManager* manager = new QNetworkAccessManager;
-
-    //QObject::connect(manager, &QNetworkAccessManager::finished, [=](QNetworkReply *reply) {
-    //	std::string response_text = reply->readAll().toStdString();
-    //	int first_index = response_text.find("\"");
-    //	int last_index = response_text.rfind("\"");
-    //	std::string url_string = response_text.substr(first_index + 1, last_index - first_index - 1);
-
-    //	std::vector<std::wstring> parts;
-    //	split_path(utf8_decode(url_string), parts);
-    //	if (parts.size() > 0) {
-    //		std::string version_string = utf8_encode(parts.back().substr(1, parts.back().size() - 1));
-
-    //		if (version_string != current_version) {
-    //			int ret = QMessageBox::information(parent, "Update", QString::fromStdString("Do you want to update from " + current_version + " to " + version_string + "?"),
-    //				QMessageBox::Ok | QMessageBox::Cancel,
-    //				QMessageBox::Cancel);
-    //			if (ret == QMessageBox::Ok) {
-    //				open_web_url(url);
-    //			}
-    //		}
-
-    //	}
-    //	});
-    //manager->get(QNetworkRequest(QUrl(url)));
 }
 
-QString expand_home_dir(QString path) {
-    if (path.size() > 0) {
-        if (path.at(0) == '~') {
-            return QDir::homePath() + QDir::separator() + path.remove(0, 2);
+std::string expand_home_dir(std::string path) {
+    if (!path.empty() && path[0] == '~') {
+        const char* home = getenv("HOME");
+        if (home) {
+            std::string rest = (path.size() > 1 && path[1] == '/') ? path.substr(2) : path.substr(1);
+            return std::string(home) + "/" + rest;
         }
     }
     return path;
 }
 
-void split_root_file(QString path, QString& out_root, QString& out_partial) {
-
-    QChar sep = QDir::separator();
-    if (path.indexOf(sep) == -1) {
-        sep = '/';
-    }
-
-    QStringList parts = path.split(sep);
-
-    if (path.size() > 0) {
-        if (path.at(path.size() - 1) == sep) {
-            out_root = parts.join(sep);
-        }
-        else {
-            if ((parts.size() == 2) && (path.at(0) == '/')) {
-                out_root = "/";
-                out_partial = parts.at(1);
-            }
-            else {
-                out_partial = parts.at(parts.size() - 1);
-                parts.pop_back();
-                out_root = parts.join(QDir::separator());
-            }
-        }
-    }
-    else {
+void split_root_file(std::string path, std::string& out_root, std::string& out_partial) {
+    std::filesystem::path p(path);
+    if (!p.has_filename() || (!path.empty() && path.back() == '/')) {
+        out_root = path;
         out_partial = "";
-        out_root = "";
+    } else {
+        out_root = p.parent_path().string();
+        out_partial = p.filename().string();
     }
 }
-
 
 std::wstring lowercase(const std::wstring& input) {
 
@@ -2194,18 +1929,20 @@ float get_color_component_from_hex(std::wstring hexcolor) {
     return static_cast<float>(hex2int(hexcolor[0]) * 16 + hex2int(hexcolor[1])) / 255.0f;
 }
 
-QString get_color_hexadecimal(float color) {
-    QString hex_map[] = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f" };
-    int val = static_cast<int>(color * 255);
-    int high = val / 16;
-    int low = val % 16;
-    return QString("%1%2").arg(hex_map[high], hex_map[low]);
-
+std::string get_color_hexadecimal(float color) {
+    char buf[8];
+    int val = static_cast<int>(std::clamp(color, 0.0f, 1.0f) * 255.0f);
+    snprintf(buf, sizeof(buf), "%02x", val);
+    return std::string(buf);
 }
 
-QString get_color_qml_string(float r, float g, float b) {
-    QString res = QString("#%1%2%3").arg(get_color_hexadecimal(r), get_color_hexadecimal(g), get_color_hexadecimal(b));
-    return res;
+std::string get_color_qml_string(float r, float g, float b) {
+    char buf[16];
+    int ir = static_cast<int>(std::clamp(r, 0.0f, 1.0f) * 255.0f);
+    int ig = static_cast<int>(std::clamp(g, 0.0f, 1.0f) * 255.0f);
+    int ib = static_cast<int>(std::clamp(b, 0.0f, 1.0f) * 255.0f);
+    snprintf(buf, sizeof(buf), "#%02x%02x%02x", ir, ig, ib);
+    return std::string(buf);
 }
 
 
@@ -2647,53 +2384,6 @@ void flat_char_prism2(const std::vector<fz_stext_char*>& chars, int page, std::w
     }
 }
 
-QString get_color_stylesheet(float* bg_color, float* text_color, bool nofont, int font_size) {
-    if ((!nofont) && (STATUS_BAR_FONT_SIZE > -1 || font_size > -1)) {
-        int size = font_size > 0 ? font_size : STATUS_BAR_FONT_SIZE;
-        QString	font_size_stylesheet = QString("font-size: %1px").arg(size);
-        return QString("background-color: %1; color: %2; border: 0; %3;").arg(
-            get_color_qml_string(bg_color[0], bg_color[1], bg_color[2]),
-            get_color_qml_string(text_color[0], text_color[1], text_color[2]),
-            font_size_stylesheet
-        );
-    }
-    else {
-        return QString("background-color: %1; color: %2; border: 0;").arg(
-            get_color_qml_string(bg_color[0], bg_color[1], bg_color[2]),
-            get_color_qml_string(text_color[0], text_color[1], text_color[2])
-        );
-    }
-}
-
-QString get_ui_stylesheet(bool nofont, int font_size) {
-    return get_color_stylesheet(UI_BACKGROUND_COLOR, UI_TEXT_COLOR, nofont, font_size);
-}
-
-QString get_status_stylesheet(bool nofont, int font_size) {
-    return get_color_stylesheet(STATUS_BAR_COLOR, STATUS_BAR_TEXT_COLOR, nofont, font_size);
-}
-
-QString get_list_item_stylesheet() {
-    return QString("background-color: red; padding-bottom: 20px; padding-top: 20px;");
-}
-
-QString get_selected_stylesheet(bool nofont) {
-    if ((!nofont) && STATUS_BAR_FONT_SIZE > -1) {
-        QString	font_size_stylesheet = QString("font-size: %1px").arg(STATUS_BAR_FONT_SIZE);
-        return QString("background-color: %1; color: %2; border: 0; %3;").arg(
-            get_color_qml_string(UI_SELECTED_BACKGROUND_COLOR[0], UI_SELECTED_BACKGROUND_COLOR[1], UI_SELECTED_BACKGROUND_COLOR[2]),
-            get_color_qml_string(UI_SELECTED_TEXT_COLOR[0], UI_SELECTED_TEXT_COLOR[1], UI_SELECTED_TEXT_COLOR[2]),
-            font_size_stylesheet
-        );
-    }
-    else {
-        return QString("background-color: %1; color: %2; border: 0;").arg(
-            get_color_qml_string(UI_SELECTED_BACKGROUND_COLOR[0], UI_SELECTED_BACKGROUND_COLOR[1], UI_SELECTED_BACKGROUND_COLOR[2]),
-            get_color_qml_string(UI_SELECTED_TEXT_COLOR[0], UI_SELECTED_TEXT_COLOR[1], UI_SELECTED_TEXT_COLOR[2])
-        );
-    }
-}
-
 void convert_color4(const float* in_color, int* out_color) {
     out_color[0] = (int)(in_color[0] * 255);
     out_color[1] = (int)(in_color[1] * 255);
@@ -2707,324 +2397,20 @@ void convert_color3(const float* in_color, int* out_color) {
     out_color[2] = (int)(in_color[2] * 255);
 }
 
-#ifdef SIOYEK_ANDROID
-
-std::optional<std::function<void(int, int)>> android_global_word_callback = {};
-std::optional<std::function<void(QString)>> android_global_state_change_callback = {};
-std::optional<std::function<void(QString)>> android_global_external_state_change_callback = {};
-std::optional<std::function<QString()>> android_global_on_android_app_pause_callback = {};
-std::optional<std::function<void(bool, bool, int)>> android_global_resume_state_callback = {};
-
-QJniObject parseUriString(const QString& uriString) {
-    return QJniObject::callStaticObjectMethod
-    ("android/net/Uri", "parse",
-        "(Ljava/lang/String;)Landroid/net/Uri;",
-        QJniObject::fromString(uriString).object());
-}
-
-QString android_file_uri_from_content_uri(QString uri) {
-
-    //    mainActivityObj = QtAndroid::androidActivity();
-    QJniObject activity = QNativeInterface::QAndroidApplication::context();
-    QJniObject uri_object = parseUriString(uri);
-
-    QJniObject file_uri_object = QJniObject::callStaticObjectMethod("info/sioyek/sioyek/SioyekActivity",
-        "getPathFromUri",
-        "(Landroid/content/Context;Landroid/net/Uri;)Ljava/lang/String;", activity.object(), uri_object.object());
-    return file_uri_object.toString();
-}
-
-void android_tts_say(QString text) {
-
-    QJniObject text_jni = QJniObject::fromString(text);
-    QJniObject activity = QNativeInterface::QAndroidApplication::context();
-    //QJniObject contentResolverObj = activity.callObjectMethod("saySomethingElse", "(Ljava/lang/String;)V", text_jni.object<jstring>());
-    activity.callMethod<void>("ttsSay", "(Ljava/lang/String;)V", text_jni.object<jstring>());
-}
-
-void android_tts_pause(){
-    QJniObject activity = QNativeInterface::QAndroidApplication::context();
-    activity.callMethod<void>("ttsPause");
-}
-
-void android_tts_stop(){
-    QJniObject activity = QNativeInterface::QAndroidApplication::context();
-    activity.callMethod<void>("ttsStop");
-}
-
-void android_tts_set_rate(float rate){
-    QJniObject activity = QNativeInterface::QAndroidApplication::context();
-    activity.callMethod<void>("ttsSetRate", "(F)V", rate);
-}
-
-// void android_tts_stop_service(){
-//     QJniObject activity = QNativeInterface::QAndroidApplication::context();
-//     activity.callMethod<void>("stopTtsService", "()V");
-// }
-
-void android_tts_set_rest_of_document(QString rest){
-    QJniObject rest_jni = QJniObject::fromString(rest);
-    QJniObject activity = QNativeInterface::QAndroidApplication::context();
-    activity.callMethod<void>("ttsSetRestOfDocument", "(Ljava/lang/String;)V", rest_jni.object<jstring>());
-}
-
-#endif
-
 fz_document* open_document_with_file_name(fz_context* context, std::wstring file_name) {
-
-#ifdef SIOYEK_ANDROID
-
-    QFile pdf_qfile(QString::fromStdWString(file_name));
-
-    pdf_qfile.open(QIODeviceBase::ReadOnly);
-    int qfile_handle = pdf_qfile.handle();
-    fz_stream* stream = nullptr;
-
-
-    if (qfile_handle != -1) {
-        FILE* file_ptr = fdopen(dup(qfile_handle), "rb");
-        stream = fz_open_file_ptr_no_close(context, file_ptr);
-    }
-    else {
-        QByteArray bytes = pdf_qfile.readAll();
-        int size = bytes.size();
-        unsigned char* new_buffer = new unsigned char[size];
-        memcpy(new_buffer, bytes.data(), bytes.size());
-        stream = fz_open_memory(context, new_buffer, bytes.size());
-    }
-
-    //return fz_open_document_with_stream(context, "application/pdf", stream);
-    std::string file_name_str = utf8_encode(file_name);
-    return fz_open_document_with_stream(context, file_name_str.c_str(), stream);
-#else
     float epub_width, epub_height;
     get_path_epub_size(file_name, &epub_width, &epub_height);
 
     fz_document* doc = fz_open_document(context, utf8_encode(file_name).c_str());
-    if (fz_is_document_reflowable(context, doc)) {
-
+    if (doc && fz_is_document_reflowable(context, doc)) {
         if (EPUB_CSS.size() > 0) {
             std::string css = utf8_encode(EPUB_CSS);
             fz_set_user_css(context, css.c_str());
         }
-
         fz_layout_document(context, doc, epub_width, epub_height, EPUB_FONT_SIZE);
-
-        //int a = 2;
     }
     return doc;
-#endif
 }
-
-void convert_qcolor_to_float3(const QColor& color, float* out_floats) {
-    *(out_floats + 0) = static_cast<float>(color.red()) / 255.0f;
-    *(out_floats + 1) = static_cast<float>(color.green()) / 255.0f;
-    *(out_floats + 2) = static_cast<float>(color.blue()) / 255.0f;
-}
-
-//QColor convert_float3_to_qcolor(const float* floats) {
-//    return QColor(get_color_qml_string(floats[0], floats[1], floats[2]));
-//}
-
-QColor convert_float3_to_qcolor(const float* floats) {
-    int colors[3];
-    convert_color3(floats, colors);
-    return QColor(qRgb(colors[0], colors[1], colors[2]));
-}
-
-QColor convert_float4_to_qcolor(const float* floats) {
-    int colors[4];
-    convert_color4(floats, colors);
-    return QColor(qRgba(colors[0], colors[1], colors[2], colors[3]));
-}
-
-void convert_qcolor_to_float4(const QColor& color, float* out_floats) {
-    *(out_floats + 0) = static_cast<float>(color.red()) / 255.0f;
-    *(out_floats + 1) = static_cast<float>(color.green()) / 255.0f;
-    *(out_floats + 2) = static_cast<float>(color.blue()) / 255.0f;
-    *(out_floats + 3) = static_cast<float>(color.alpha()) / 255.0f;
-}
-
-#ifdef SIOYEK_ANDROID
-
-#include "main_widget.h"
-extern std::vector<MainWidget*> windows;
-
-// modified from https://github.com/mahdize/CrossQFile/blob/main/CrossQFile.cpp
-
-
-QString android_file_name_from_uri(QString uri) {
-
-    //    mainActivityObj = QtAndroid::androidActivity();
-    QJniObject activity = QNativeInterface::QAndroidApplication::context();
-
-    QJniObject contentResolverObj = activity.callObjectMethod
-    ("getContentResolver", "()Landroid/content/ContentResolver;");
-
-
-    //	QAndroidJniObject cursorObj {contentResolverObj.callObjectMethod
-    //		("query",
-    //		 "(Landroid/net/Uri;[Ljava/lang/String;Landroid/os/Bundle;Landroid/os/CancellationSignal;)Landroid/database/Cursor;",
-    //		 parseUriString(fileName()).object(), QAndroidJniObject().object(), QAndroidJniObject().object(),
-    //		 QAndroidJniObject().object(), QAndroidJniObject().object())};
-
-    QJniObject cursorObj{ contentResolverObj.callObjectMethod
-        ("query",
-         "(Landroid/net/Uri;[Ljava/lang/String;Landroid/os/Bundle;Landroid/os/CancellationSignal;)Landroid/database/Cursor;",
-         parseUriString(uri).object(), QJniObject().object(), QJniObject().object(),
-         QJniObject().object(), QJniObject().object()) };
-
-    cursorObj.callMethod<jboolean>("moveToFirst");
-
-    QJniObject retObj{ cursorObj.callObjectMethod
-        ("getString","(I)Ljava/lang/String;", cursorObj.callMethod<jint>
-         ("getColumnIndex","(Ljava/lang/String;)I",
-          QJniObject::getStaticObjectField<jstring>
-          ("android/provider/OpenableColumns","DISPLAY_NAME").object())) };
-
-    QString ret{ retObj.toString() };
-    return ret;
-}
-
-void check_pending_intents(const QString workingDirPath)
-{
-    //    QJniObject activity = QNativeInterface::QAndroidApplication::context();
-    QJniObject activity = QNativeInterface::QAndroidApplication::context();
-    if (activity.isValid()) {
-        // create a Java String for the Working Dir Path
-        QJniObject jniWorkingDir = QJniObject::fromString(workingDirPath);
-        if (!jniWorkingDir.isValid()) {
-            //            emit shareError(0, tr("Share: an Error occured\nWorkingDir not valid"));
-            return;
-        }
-        activity.callMethod<void>("checkPendingIntents", "(Ljava/lang/String;)V", jniWorkingDir.object<jstring>());
-        return;
-    }
-}
-
-
-void setFileUrlReceived(const QString& url)
-{
-    if (windows.size() > 0) {
-        windows[0]->open_document(url.toStdWString());
-    }
-}
-
-void on_android_tts(int begin, int end){
-    if (android_global_word_callback){
-        android_global_word_callback.value()(begin, end - begin);
-    }
-    // qDebug() << "ttsed from " << begin << " to " << end;
-}
-
-void on_android_state_change(QString new_state){
-    if (android_global_state_change_callback){
-        android_global_state_change_callback.value()(new_state);
-    }
-}
-
-void on_android_external_state_change(QString new_state){
-    if (android_global_external_state_change_callback){
-        android_global_external_state_change_callback.value()(new_state);
-    }
-}
-
-void on_android_resume_state(bool is_playing, bool is_on_rest, int offset){
-    if (android_global_resume_state_callback){
-        android_global_resume_state_callback.value()(is_playing, is_on_rest, offset);
-    }
-}
-
-QString on_android_get_rest_on_pause(){
-    if (android_global_on_android_app_pause_callback){
-        QString res = android_global_on_android_app_pause_callback.value()();
-        return res;
-    }
-    return "";
-}
-
-extern "C" {
-    JNIEXPORT void JNICALL
-        Java_info_sioyek_sioyek_SioyekActivity_setFileUrlReceived(JNIEnv* env,
-            jobject obj,
-            jstring url)
-    {
-        const char* urlStr = env->GetStringUTFChars(url, NULL);
-        Q_UNUSED(obj)
-            setFileUrlReceived(urlStr);
-        env->ReleaseStringUTFChars(url, urlStr);
-        return;
-    }
-
-    JNIEXPORT void JNICALL
-        Java_info_sioyek_sioyek_SioyekActivity_qDebug(JNIEnv* env,
-            jobject obj,
-            jstring url)
-    {
-        const char* urlStr = env->GetStringUTFChars(url, NULL);
-        qDebug() << urlStr;
-        Q_UNUSED(obj)
-            env->ReleaseStringUTFChars(url, urlStr);
-        return;
-    }
-
-    JNIEXPORT void JNICALL
-        Java_info_sioyek_sioyek_SioyekActivity_onTts(JNIEnv* env,
-            jobject obj,
-            jint begin, jint end)
-    {
-        on_android_tts((int)begin, (int)end);
-    }
-
-    JNIEXPORT void JNICALL
-        Java_info_sioyek_sioyek_SioyekActivity_onTtsStateChange(JNIEnv* env,
-            jobject obj,
-            jstring new_state)
-    {
-
-        const char* state_str = env->GetStringUTFChars(new_state, NULL);
-        Q_UNUSED(obj)
-            env->ReleaseStringUTFChars(new_state, state_str);
-        on_android_state_change(state_str);
-    }
-
-    JNIEXPORT void JNICALL
-        Java_info_sioyek_sioyek_SioyekActivity_onExternalTtsStateChange(JNIEnv* env,
-            jobject obj,
-            jstring new_state)
-    {
-
-        const char* state_str = env->GetStringUTFChars(new_state, NULL);
-        Q_UNUSED(obj)
-            env->ReleaseStringUTFChars(new_state, state_str);
-        on_android_external_state_change(state_str);
-    }
-
-    JNIEXPORT void JNICALL
-        Java_info_sioyek_sioyek_SioyekActivity_onResumeState(JNIEnv* env,
-            jobject obj,
-            jboolean is_playing,
-            jboolean reading_rest,
-            jint offset)
-    {
-
-        Q_UNUSED(obj)
-        on_android_resume_state(is_playing, reading_rest, offset);
-    }
-
-    JNIEXPORT jstring JNICALL
-        Java_info_sioyek_sioyek_SioyekActivity_getRestOnPause(JNIEnv* env,
-              jobject obj)
-    {
-
-        Q_UNUSED(obj)
-        QString res = on_android_get_rest_on_pause();
-        std::string res_std = res.toStdString();
-        return env->NewStringUTF(res_std.c_str());
-    }
-
-}
-#endif
 
 float dampen_velocity(float v, float dt) {
     if (v == 0) return 0;
@@ -3100,49 +2486,6 @@ fz_rect get_index_rect(fz_rect original, int index, int num_h_slices, int num_v_
     return new_rect;
 }
 
-QStandardItemModel* create_table_model(const std::vector<std::vector<std::wstring>> column_texts) {
-    QStandardItemModel* model = new QStandardItemModel();
-    if (column_texts.size() == 0) {
-        return model;
-    }
-    int num_rows = column_texts[0].size();
-    for (int i = 1; i < column_texts.size(); i++) {
-        assert(column_texts[i].size() == num_rows);
-    }
-
-    for (int i = 0; i < num_rows; i++) {
-        QList<QStandardItem*> items;
-        for (int j = 0; j < column_texts.size(); j++) {
-            QStandardItem* item = new QStandardItem(QString::fromStdWString(column_texts[j][i]));
-
-            if (j == (column_texts.size() - 1)) {
-                item->setTextAlignment(Qt::AlignVCenter | Qt::AlignRight);
-            }
-            else {
-                item->setTextAlignment(Qt::AlignVCenter);
-            }
-            items.append(item);
-        }
-        model->appendRow(items);
-    }
-    return model;
-}
-
-
-QStandardItemModel* create_table_model(std::vector<std::wstring> lefts, std::vector<std::wstring> rights) {
-    QStandardItemModel* model = new QStandardItemModel();
-
-    assert(lefts.size() == rights.size());
-
-    for (size_t i = 0; i < lefts.size(); i++) {
-        QStandardItem* name_item = new QStandardItem(QString::fromStdWString(lefts[i]));
-        QStandardItem* key_item = new QStandardItem(QString::fromStdWString(rights[i]));
-        key_item->setTextAlignment(Qt::AlignVCenter | Qt::AlignRight);
-        model->appendRow(QList<QStandardItem*>() << name_item << key_item);
-    }
-    return model;
-}
-
 float vec3_distance_squared(float* v1, float* v2) {
     float distance = 0;
 
@@ -3182,68 +2525,64 @@ float* get_highlight_type_color(char type) {
 }
 
 void lighten_color(float input[3], float output[3]) {
-    QColor color = qRgb(
-        static_cast<int>(input[0] * 255),
-        static_cast<int>(input[1] * 255),
-        static_cast<int>(input[2] * 255)
-    );
-    float prev_lightness = static_cast<float>(color.lightness()) / 255.0f;
-    int lightness_increase = static_cast<int>((0.9f / prev_lightness) * 100);
-
-    QColor lighter = color;
-    if (lightness_increase > 100) {
-        lighter = color.lighter(lightness_increase);
+    float r = input[0], g = input[1], b = input[2];
+    float max_c = std::max({r, g, b});
+    float min_c = std::min({r, g, b});
+    float lightness = (max_c + min_c) * 0.5f;
+    if (lightness < 0.001f) lightness = 0.001f;
+    float scale = 0.9f / lightness;
+    if (scale > 1.0f) {
+        output[0] = std::clamp(r * scale, 0.0f, 1.0f);
+        output[1] = std::clamp(g * scale, 0.0f, 1.0f);
+        output[2] = std::clamp(b * scale, 0.0f, 1.0f);
+    } else {
+        output[0] = r; output[1] = g; output[2] = b;
     }
-
-    output[0] = lighter.redF();
-    output[1] = lighter.greenF();
-    output[2] = lighter.blueF();
 }
 
-
-QString trim_text_after(QString source, QString needle) {
-    int needle_index = source.indexOf(needle);
-    if (needle_index != -1) {
-        return source.left(needle_index);
+std::wstring trim_text_after(const std::wstring& source, const std::wstring& needle) {
+    size_t needle_index = source.find(needle);
+    if (needle_index != std::wstring::npos) {
+        return source.substr(0, needle_index);
     }
     return source;
 }
 
 std::wstring clean_link_source_text(std::wstring link_source_text) {
-    QString text = QString::fromStdWString(link_source_text);
+    std::wstring text = link_source_text;
 
-    text = trim_text_after(text, "et. al.");
-    text = trim_text_after(text, "et al");
-    text = trim_text_after(text, "etal.");
+    text = trim_text_after(text, L"et. al.");
+    text = trim_text_after(text, L"et al");
+    text = trim_text_after(text, L"etal.");
 
-    std::vector<char> garbage_chars = { '[', ']', '.', ',' };
-    while ((text.size() > 0) && (std::find(garbage_chars.begin(), garbage_chars.end(), text.at(0)) != garbage_chars.end())) {
-        text = text.right(text.size() - 1);
+    std::wstring garbage_chars = L"[],.";
+    while (!text.empty() && garbage_chars.find(text.front()) != std::wstring::npos) {
+        text.erase(text.begin());
     }
 
-    while ((text.size() > 0) && (std::find(garbage_chars.begin(), garbage_chars.end(), text.at(text.size() - 1)) != garbage_chars.end())) {
-        text = text.left(text.size() - 1);
+    while (!text.empty() && garbage_chars.find(text.back()) != std::wstring::npos) {
+        text.pop_back();
     }
-    return text.toStdWString();
+    return text;
 }
 
 std::wstring clean_bib_item(std::wstring bib_item) {
-    QString bib_item_qstring = QString::fromStdWString(bib_item);
-    int bracket_index = bib_item_qstring.indexOf("]");
-    if (bracket_index >= 0 && bracket_index < 10) {
-        bib_item_qstring = bib_item_qstring.right(bib_item_qstring.size() - bracket_index - 1);
+    std::wstring text = bib_item;
+    size_t bracket_index = text.find(L']');
+    if (bracket_index != std::wstring::npos && bracket_index < 10) {
+        text = text.substr(bracket_index + 1);
     }
 
-    int arxiv_index = bib_item_qstring.toLower().indexOf("arxiv");
-    if (arxiv_index >= 0) {
-        bib_item_qstring = bib_item_qstring.left(arxiv_index);
+    std::wstring lower = to_lower(text);
+    size_t arxiv_index = lower.find(L"arxiv");
+    if (arxiv_index != std::wstring::npos) {
+        text = text.substr(0, arxiv_index);
     }
 
-    std::wstring candid = bib_item_qstring.toStdWString();
-    while (candid.size() > 0 && ((candid[candid.size() - 1] > 128) || !std::isalpha(candid[candid.size() - 1]))) {
-        candid = candid.substr(0, candid.size() - 1);
+    while (!text.empty() && (text.back() > 128 || !std::isalpha(static_cast<unsigned char>(text.back())))) {
+        text.pop_back();
     }
-    return candid;
+    return text;
 }
 
 struct Line2D {
@@ -3508,16 +2847,17 @@ std::optional<DocumentRect> find_expanding_rect(bool before, fz_stext_page* page
 }
 
 
-QStringList extract_paper_data_from_json_response(QJsonValue json_object, const std::vector<QString>& path) {
+std::vector<std::string> extract_paper_data_from_json_response(const JsonValue& json_object, const std::vector<std::string>& path) {
 
     if (path.size() == 0) {
         if (json_object.isArray()) {
-            QJsonArray array = json_object.toArray();
-            QStringList list;
-            for (int i = 0; i < array.size(); i++) {
-                list.append(array.at(i).toString());
+            JsonArray array = json_object.toArray();
+            std::string joined;
+            for (size_t i = 0; i < array.size(); i++) {
+                if (i > 0) joined += ", ";
+                joined += array.at(i).toString();
             }
-            return QStringList() << list.join(", ");
+            return { joined };
         }
         else {
             return { json_object.toString() };
@@ -3525,78 +2865,101 @@ QStringList extract_paper_data_from_json_response(QJsonValue json_object, const 
     }
 
 
-    QString current_path = path[0];
-    if (current_path.indexOf("[]") != -1) {
-        QJsonArray array = json_object.toObject().value(current_path.left(current_path.size() - 2)).toArray();
-        QStringList res;
+    std::string current_path = path[0];
+    if (current_path.find("[]") != std::string::npos) {
+        std::string key = current_path.substr(0, current_path.size() - 2);
+        JsonArray array = json_object.toObject().value(key).toArray();
+        std::vector<std::string> res;
+        std::vector<std::string> remaining_path(path.begin() + 1, path.end());
 
-        for (int i = 0; i < array.size(); i++) {
-            QStringList temp_objects = extract_paper_data_from_json_response(array.at(i), std::vector<QString>(path.begin() + 1, path.end()));
-            for (int i = 0; i < temp_objects.size(); i++) {
-                res.push_back(temp_objects.at(i));
+        for (size_t i = 0; i < array.size(); i++) {
+            std::vector<std::string> temp_objects = extract_paper_data_from_json_response(array.at(i), remaining_path);
+            for (size_t j = 0; j < temp_objects.size(); j++) {
+                res.push_back(temp_objects[j]);
             }
         }
         return res;
     }
-    else if (current_path.indexOf("[") != -1) {
-        QString index_string = current_path.mid(current_path.indexOf("[") + 1, current_path.indexOf("]") - current_path.indexOf("[") - 1);
-        QString key_string = current_path.left(current_path.indexOf("["));
-        int index = index_string.toInt();
-        return extract_paper_data_from_json_response(json_object.toObject().value(key_string).toArray().at(index),
-            std::vector<QString>(path.begin() + 1, path.end()));
+    else if (current_path.find('[') != std::string::npos) {
+        size_t open_bracket = current_path.find('[');
+        size_t close_bracket = current_path.find(']');
+        std::string index_string = current_path.substr(open_bracket + 1, close_bracket - open_bracket - 1);
+        std::string key_string = current_path.substr(0, open_bracket);
+        int index = std::stoi(index_string);
+        std::vector<std::string> remaining_path(path.begin() + 1, path.end());
+        return extract_paper_data_from_json_response(json_object.toObject().value(key_string).toArray().at(index), remaining_path);
 
     }
     else {
+        std::vector<std::string> remaining_path(path.begin() + 1, path.end());
         if (json_object.isArray()) {
-            QJsonArray array = json_object.toObject().value(current_path.left(current_path.size() - 2)).toArray();
-            QStringList res;
+            std::string key = current_path.substr(0, current_path.size() - 2);
+            JsonArray array = json_object.toObject().value(key).toArray();
+            std::vector<std::string> res;
 
-            for (int i = 0; i < array.size(); i++) {
-                QStringList temp_objects = extract_paper_data_from_json_response(array.at(i), std::vector<QString>(path.begin() + 1, path.end()));
-                res.push_back(temp_objects.join(", "));
+            for (size_t i = 0; i < array.size(); i++) {
+                std::vector<std::string> temp_objects = extract_paper_data_from_json_response(array.at(i), remaining_path);
+                std::string joined;
+                for (size_t j = 0; j < temp_objects.size(); j++) {
+                    if (j > 0) joined += ", ";
+                    joined += temp_objects[j];
+                }
+                res.push_back(joined);
             }
             return res;
         }
         else {
-            return extract_paper_data_from_json_response(json_object.toObject().value(current_path),
-                std::vector<QString>(path.begin() + 1, path.end()));
+            return extract_paper_data_from_json_response(json_object.toObject().value(current_path), remaining_path);
         }
     }
 }
 
-QStringList extract_paper_string_from_json_response(QJsonObject json_object, std::wstring path) {
-    std::vector<QString> parts;
-    QStringList parts_string_list = QString::fromStdWString(path).split(".");
-    for (int i = 0; i < parts_string_list.size(); i++) {
-        parts.push_back(parts_string_list.at(i));
+std::vector<std::string> extract_paper_string_from_json_response(const JsonObject& json_object, std::wstring path) {
+    std::string path_utf8 = utf8_encode(path);
+    std::vector<std::string> parts;
+    std::stringstream ss(path_utf8);
+    std::string segment;
+    while (std::getline(ss, segment, '.')) {
+        parts.push_back(segment);
     }
-    return extract_paper_data_from_json_response(json_object, parts);
+    return extract_paper_data_from_json_response(JsonValue(json_object), parts);
 }
 
-QString file_size_to_human_readable_string(int file_size) {
+std::string file_size_to_human_readable_string(int file_size) {
     if (file_size < 1000) {
-        return QString::number(file_size);
+        return std::to_string(file_size);
     }
     else if (file_size < 1000 * 1000) {
-        return QString::number(file_size / 1000) + "K";
+        return std::to_string(file_size / 1000) + "K";
     }
     else if (file_size < 1000 * 1000 * 1000) {
-        return QString::number(file_size / (1000 * 1000)) + "M";
+        return std::to_string(file_size / (1000 * 1000)) + "M";
     }
-    else if (file_size < 1000 * 1000 * 1000 * 1000) {
-        return QString::number(file_size / (1000 * 1000 * 1000)) + "G";
+    else if (file_size < 1000LL * 1000 * 1000 * 1000) {
+        return std::to_string(file_size / (1000 * 1000 * 1000)) + "G";
     }
     else {
-        return QString("inf");
+        return "inf";
     }
-}
-
-std::wstring new_uuid() {
-    return QUuid::createUuid().toString().toStdWString();
 }
 
 std::string new_uuid_utf8() {
-    return QUuid::createUuid().toString().toStdString();
+    static std::random_device rd;
+    static std::mt19937 gen(rd());
+    static std::uniform_int_distribution<uint32_t> dis(0, 0xf);
+    const char* hex = "0123456789abcdef";
+    std::string uuid = "{00000000-0000-4000-8000-000000000000}";
+    for (int i = 1; i < 37; i++) {
+        if (uuid[i] == '-') continue;
+        if (i == 15) { uuid[i] = '4'; continue; }
+        if (i == 20) { uuid[i] = hex[(dis(gen) & 0x3) | 0x8]; continue; }
+        uuid[i] = hex[dis(gen)];
+    }
+    return uuid;
+}
+
+std::wstring new_uuid() {
+    return utf8_decode(new_uuid_utf8());
 }
 
 bool are_same(float f1, float f2) {
@@ -3697,32 +3060,42 @@ std::wstring get_paper_name_from_reference_text(std::wstring reference_text) {
             return strip_garbage_from_paper_name(reference_text.substr(quote_begin_index, quote_end_index - quote_begin_index));
         }
 
-        QString str = QString::fromStdWString(reference_text);
-        //QRegularExpression reference_ending_dot_regex = QRegularExpression("(\.\w*In )|(\.\w*[aA]r[xX]iv )|(\.\w*[aA]r[X]iv )");
-        QRegularExpression reference_ending_dot_regex = QRegularExpression("(\\.\\w*In )|(\\.\w*[aA]r[xX]iv )");
-
-        int ending_index = str.lastIndexOf(reference_ending_dot_regex);
-        if (ending_index == -1) {
-            int last_dot_index = str.lastIndexOf(".");
-            // igonre if the last dot is close to the end
-            if (str.size() - last_dot_index < 8) {
-                str = str.left(last_dot_index - 1);
-            }
-            ending_index = str.lastIndexOf(".") + 1;
+        std::wstring str = reference_text;
+        int ending_index = -1;
+        std::wregex reference_ending_dot_regex(L"(\\.\\w*In )|(\\.\\w*[aA]r[xX]iv )");
+        std::wsmatch match;
+        auto search_start = str.cbegin();
+        while (std::regex_search(search_start, str.cend(), match, reference_ending_dot_regex)) {
+            ending_index = std::distance(str.cbegin(), search_start) + match.position(0);
+            search_start += match.position(0) + match.length(0);
         }
 
-        while (ending_index > -1) {
-            str = str.left(ending_index - 1);
-            int starting_index = str.lastIndexOf(".");
-            QString res = str.right(str.size() - starting_index - 1).trimmed();
-            //if (res.size() > 0 && res[0] == ':') {
-            //    res = res.right(res.size() - 1);
-            //}
+        if (ending_index == -1) {
+            size_t last_dot_index = str.rfind(L'.');
+            if (last_dot_index != std::wstring::npos) {
+                if (str.size() - last_dot_index < 8) {
+                    str = str.substr(0, last_dot_index);
+                }
+                size_t prev_dot = str.rfind(L'.');
+                ending_index = (prev_dot != std::wstring::npos) ? (prev_dot + 1) : -1;
+            }
+        }
+
+        while (ending_index > -1 && ending_index <= (int)str.size()) {
+            str = str.substr(0, ending_index);
+            size_t starting_index = str.rfind(L'.');
+            std::wstring res;
+            if (starting_index != std::wstring::npos) {
+                res = str.substr(starting_index + 1);
+            } else {
+                res = str;
+            }
+            res = strip_string(res);
             if (res.size() > 10) {
-                return strip_garbage_from_paper_name(res.toStdWString());
+                return strip_garbage_from_paper_name(res);
             }
             else {
-                ending_index = starting_index;
+                ending_index = (starting_index != std::wstring::npos) ? starting_index : -1;
             }
         }
     }
@@ -3756,27 +3129,29 @@ fz_rect get_first_page_size(fz_context* ctx, const std::wstring& document_path) 
     return bounds;
 }
 
-QString get_direct_pdf_url_from_archive_url(QString url) {
-    if (url.indexOf("web.archive.org") == -1) return url;
+std::string get_direct_pdf_url_from_archive_url(std::string url) {
+    if (url.find("web.archive.org") == std::string::npos) return url;
 
-    int index = url.lastIndexOf("http") - 1;
-    if (index > 4) {
-
-        QString prefix = url.left(index);
-        QString suffix = url.right(url.size() - index);
+    size_t index = url.rfind("http");
+    if (index != std::string::npos && index > 4) {
+        std::string prefix = url.substr(0, index - 1);
+        std::string suffix = url.substr(index);
         return prefix + "if_" + suffix;
     }
     return url;
-
 }
 
-QString get_original_url_from_archive_url(QString url) {
-    return url.right(url.size() - url.lastIndexOf("http"));
+std::string get_original_url_from_archive_url(std::string url) {
+    size_t index = url.rfind("http");
+    if (index != std::string::npos) {
+        return url.substr(index);
+    }
+    return url;
 }
 
 bool does_paper_name_match_query(std::wstring query, std::wstring paper_name) {
-    std::string query_encoded = QString::fromStdWString(query).toLower().toStdString();
-    std::string paper_name_encoded = QString::fromStdWString(paper_name).toLower().toStdString();
+    std::string query_encoded = utf8_encode(to_lower(query));
+    std::string paper_name_encoded = utf8_encode(to_lower(paper_name));
 
     int score = lcs(query_encoded.c_str(), paper_name_encoded.c_str(), query_encoded.size(), paper_name_encoded.size());
     int threshold = static_cast<int>(static_cast<float>(std::max(query_encoded.size(), paper_name_encoded.size())) * 0.9f);
@@ -3824,7 +3199,6 @@ bool is_dot_index_end_of_a_reference(const std::vector<DocumentCharacter>& flat_
                 context.push_back(flat_chars[i].c);
             }
             int a = 2;
-            //qDebug() << QString::fromStdWString(context) << "!!" << QString(QChar(flat_chars[next_non_whitespace_index]->c));
         }
         fz_rect dot_rect = flat_chars[prev_index].rect;
         fz_rect next_rect = flat_chars[next_non_whitespace_index].rect;
@@ -3841,28 +3215,31 @@ bool is_dot_index_end_of_a_reference(const std::vector<DocumentCharacter>& flat_
 }
 
 std::wstring remove_et_al(std::wstring ref) {
-    int index = ref.find(L"et al.");
-    if (index != -1) {
-        return ref.substr(0, index) + ref.substr(index + 6);
+    std::wstring lower = to_lower(ref);
+    size_t index = lower.find(L"et al");
+    if (index == std::wstring::npos) {
+        index = lower.find(L"et. al");
+    }
+
+    if (index != std::wstring::npos) {
+        return ref.substr(0, index);
     }
     else {
         return ref;
     }
 }
 
-bool is_year(QString str) {
-    if (str.size() == 0) return false;
-
-    for (int i = 0; i < str.size(); i++) {
-        if (!str[i].isDigit()) {
-            return false;
-        }
+bool is_year(const std::wstring& str) {
+    if (str.empty()) return false;
+    for (wchar_t c : str) {
+        if (!std::iswdigit(c)) return false;
     }
-    int n = str.toInt();
-    if (n > 1600 && n < 2100) {
-        return true;
+    try {
+        int n = std::stoi(str);
+        return (n > 1600 && n < 2100);
+    } catch (...) {
+        return false;
     }
-    return false;
 }
 
 bool is_text_refernce_rather_than_paper_name(std::wstring text) {
@@ -3871,25 +3248,28 @@ bool is_text_refernce_rather_than_paper_name(std::wstring text) {
     if (text.size() > 50) {
         return false;
     }
-    if ((text.find(L"et al") != -1) || (text.find(L"et. al") != -1)) {
+    if ((text.find(L"et al") != std::wstring::npos) || (text.find(L"et. al") != std::wstring::npos)) {
         return true;
     }
-    if (text.back() >= 0 && text.back() <= 128 && std::isdigit(text.back())) {
+    if (!text.empty() && text.back() >= 0 && text.back() <= 128 && std::isdigit(text.back())) {
         return true;
     }
 
-    QStringList parts = QString::fromStdWString(text).split(QRegularExpression("[ \\(\\)]"));
-    for (int i = 0; i < parts.size(); i++) {
-        if (is_year(parts[i])) {
+    std::wregex sep_regex(L"[ \\(\\)]+");
+    std::wsregex_token_iterator it(text.begin(), text.end(), sep_regex, -1);
+    std::wsregex_token_iterator end;
+    while (it != end) {
+        if (is_year(*it)) {
             return true;
         }
+        ++it;
     }
     return false;
 
 }
 
-QJsonObject rect_to_json(fz_rect rect) {
-    QJsonObject res;
+JsonObject rect_to_json(fz_rect rect) {
+    JsonObject res;
     res["x0"] = rect.x0;
     res["y0"] = rect.y0;
     res["x1"] = rect.x1;
@@ -3913,18 +3293,25 @@ wchar_t case_insensitive_hash(const wchar_t& c){
     return std::tolower(c);
 }
 
+static bool is_string_lower(const std::wstring& s) {
+    for (wchar_t c : s) {
+        if (std::iswupper(c)) return false;
+    }
+    return true;
+}
+
 // a function to return a pred based on case sensitivity
 std::function<bool(const wchar_t&, const wchar_t&)> get_pred(SearchCaseSensitivity cs, const std::wstring& query) {
     if (cs == SearchCaseSensitivity::CaseSensitive) return pred_case_sensitive;
     if (cs == SearchCaseSensitivity::CaseInsensitive) return pred_case_insensitive;
-    if (QString::fromStdWString(query).isLower()) return pred_case_insensitive;
+    if (is_string_lower(query)) return pred_case_insensitive;
     return pred_case_sensitive;
 }
 
 std::function<wchar_t(const wchar_t&)> get_hash(SearchCaseSensitivity cs, const std::wstring& query) {
     if (cs == SearchCaseSensitivity::CaseSensitive) return case_sensitive_hash;
     if (cs == SearchCaseSensitivity::CaseInsensitive) return case_insensitive_hash;
-    if (QString::fromStdWString(query).isLower()) return case_insensitive_hash;
+    if (is_string_lower(query)) return case_insensitive_hash;
     return case_sensitive_hash;
 }
 
@@ -4094,33 +3481,35 @@ std::vector<SearchResult> search_regex_with_index(const std::wstring& super_fast
 }
 
 std::vector<std::wstring> get_path_unique_prefix(const std::vector<std::wstring>& paths) {
-    std::vector<QStringList> path_parts;
-    QChar separator = '/';
+    std::vector<std::vector<std::wstring>> path_parts;
+    wchar_t separator = L'/';
 
     int max_depth = -1;
-    for (auto p : paths) {
-        path_parts.push_back(QString::fromStdWString(p).split(separator));
-        int current_depth = path_parts.back().size();
+    for (const auto& p : paths) {
+        std::vector<std::wstring> parts;
+        split_key_string(p, L"/", parts);
+        int current_depth = parts.size();
         if (current_depth > max_depth) max_depth = current_depth;
+        path_parts.push_back(parts);
     }
 
     std::vector<std::wstring> res;
 
     for (int depth = 1; depth <= max_depth; depth++) {
-
-        for (auto parts : path_parts) {
-            if (depth < parts.size()) {
-                res.push_back(parts.mid(parts.size() - depth, depth).join(separator).toStdWString());
+        for (const auto& parts : path_parts) {
+            std::wstring joined;
+            int start = (depth < (int)parts.size()) ? (parts.size() - depth) : 0;
+            for (size_t i = start; i < parts.size(); i++) {
+                if (i > (size_t)start) joined += separator;
+                joined += parts[i];
             }
-            else {
-                res.push_back(parts.join(separator).toStdWString());
-            }
+            res.push_back(joined);
         }
         std::vector<std::wstring> res_copy = res;
         std::sort(res_copy.begin(), res_copy.end());
         bool found_duplicate = false;
 
-        for (int i = 0; i < res_copy.size() - 1; i++) {
+        for (size_t i = 0; i < res_copy.size() - 1; i++) {
             if (res_copy[i] == res_copy[i + 1]) found_duplicate = true;
         }
 
@@ -4152,43 +3541,77 @@ bool is_block_vertical(fz_stext_block* block) {
     }
     return num_vertical > num_horizontal;
 }
-QString get_file_name_from_paper_name(QString paper_name) {
-    if (paper_name.size() > 0) {
-        QStringList parts = paper_name.split(' ');
-        QString new_file_name;
-        for (int i = 0; i < parts.size(); i++) {
-            new_file_name += parts[i].toLower();
-            if (i < parts.size() - 1) {
-                new_file_name += '_';
-            }
+std::string get_file_name_from_paper_name(std::string paper_name) {
+    if (paper_name.empty()) return "";
+    std::string new_file_name;
+    for (char c : paper_name) {
+        if (c == ' ') {
+            new_file_name += '_';
+        } else if (c != '.' && c != '\\' && c != '/') {
+            new_file_name += (char)std::tolower((unsigned char)c);
         }
-
-        new_file_name.remove(".");
-        new_file_name.remove("\\");
-        return new_file_name;
     }
-
-    return "";
+    return new_file_name;
 }
 
 
 void rgb2hsv(float* rgb_color, float* hsv_color) {
-    int rgb_255_color[3];
-    convert_color3(rgb_color, rgb_255_color);
-    QColor qcolor(rgb_255_color[0], rgb_255_color[1], rgb_255_color[2]);
-    QColor hsv_qcolor = qcolor.toHsv();
-    hsv_color[0] = hsv_qcolor.hsvHueF();
-    hsv_color[1] = hsv_qcolor.hsvSaturationF();
-    hsv_color[2] = hsv_qcolor.lightnessF();
-    if (hsv_color[0] < 0) hsv_color[0] += 1.0f;
+    float r = rgb_color[0], g = rgb_color[1], b = rgb_color[2];
+    float max_c = std::max({r, g, b});
+    float min_c = std::min({r, g, b});
+    float delta = max_c - min_c;
+
+    hsv_color[2] = max_c;
+
+    if (max_c == 0.0f) {
+        hsv_color[1] = 0.0f;
+        hsv_color[0] = 0.0f;
+        return;
+    }
+
+    hsv_color[1] = delta / max_c;
+
+    float hue = 0.0f;
+    if (delta == 0.0f) {
+        hue = 0.0f;
+    } else if (max_c == r) {
+        hue = 60.0f * std::fmod((g - b) / delta, 6.0f);
+    } else if (max_c == g) {
+        hue = 60.0f * (((b - r) / delta) + 2.0f);
+    } else {
+        hue = 60.0f * (((r - g) / delta) + 4.0f);
+    }
+    if (hue < 0.0f) hue += 360.0f;
+    hsv_color[0] = hue / 360.0f;
 }
 
 void hsv2rgb(float* hsv_color, float* rgb_color) {
-    QColor qcolor;
-    qcolor.setHsvF(hsv_color[0], hsv_color[1], hsv_color[2]);
-    rgb_color[0] = qcolor.redF();
-    rgb_color[1] = qcolor.greenF();
-    rgb_color[2] = qcolor.blueF();
+    float h = hsv_color[0] * 360.0f;
+    float s = hsv_color[1];
+    float v = hsv_color[2];
+
+    float c = v * s;
+    float x = c * (1.0f - std::abs(std::fmod(h / 60.0f, 2.0f) - 1.0f));
+    float m = v - c;
+
+    float r1 = 0, g1 = 0, b1 = 0;
+    if (h >= 0 && h < 60) {
+        r1 = c; g1 = x; b1 = 0;
+    } else if (h >= 60 && h < 120) {
+        r1 = x; g1 = c; b1 = 0;
+    } else if (h >= 120 && h < 180) {
+        r1 = 0; g1 = c; b1 = x;
+    } else if (h >= 180 && h < 240) {
+        r1 = 0; g1 = x; b1 = c;
+    } else if (h >= 240 && h < 300) {
+        r1 = x; g1 = 0; b1 = c;
+    } else {
+        r1 = c; g1 = 0; b1 = x;
+    }
+
+    rgb_color[0] = r1 + m;
+    rgb_color[1] = g1 + m;
+    rgb_color[2] = b1 + m;
 }
 
 bool operator==(const fz_rect& lhs, const fz_rect& rhs) {
@@ -4245,212 +3668,91 @@ bool is_doc_valid(fz_context* ctx, std::string path) {
     return is_valid;
 }
 
-bool should_trigger_delete(QKeyEvent *key_event) {
+bool should_trigger_delete(const SioyekKeyEvent* key_event) {
     if (!key_event) {
         return false;
     }
 
-    // Check for the Delete key
-    if (key_event->key() == Qt::Key_Delete) {
+    if (key_event->key == SDLK_DELETE) {
         return true;
     }
 
-    // On macOS, treat Shift+Backspace as Delete as well
-#ifdef Q_OS_MAC
-    auto key = key_event->key();
-    bool backspace_p = (key == Qt::Key_Backspace);
-
-    bool is_control_cmd_pressed = key_event->modifiers().testFlag(Qt::ControlModifier) || key_event->modifiers().testFlag(Qt::MetaModifier);
-    // I did extensive tests on trying to detect Shift+Backspace on QT 6.6 on macOS 14. But the event for Shift+Backspace was simply not sent to us. I tested both =event->type() == QEvent::KeyRelease= and =event->type() == QEvent::KeyPress=.
-
-    if (backspace_p && is_control_cmd_pressed) {
+    if (key_event->key == SDLK_BACKSPACE && (key_event->is_control || key_event->is_meta)) {
         return true;
     }
-#endif
 
     return false;
-
 }
 
-QString get_ui_font_face_name() {
+std::string get_ui_font_face_name() {
     if (UI_FONT_FACE_NAME.empty()) {
         return "";
     }
     else {
-        return QString::fromStdWString(UI_FONT_FACE_NAME);
+        return utf8_encode(UI_FONT_FACE_NAME);
     }
 }
 
-QString get_status_font_face_name() {
+std::string get_status_font_face_name() {
     if (STATUS_FONT_FACE_NAME.empty()) {
-        return global_font_family;
+        return global_font_family.toStdString();
     }
     else {
-        return QString::fromStdWString(STATUS_FONT_FACE_NAME);
+        return utf8_encode(STATUS_FONT_FACE_NAME);
     }
 }
 
-
-QtTextToSpeechHandler::QtTextToSpeechHandler() {
-    tts = new QTextToSpeech();
+static void string_replace_all(std::string& str, const std::string& from, const std::string& to) {
+    size_t start_pos = 0;
+    while((start_pos = str.find(from, start_pos)) != std::string::npos) {
+        str.replace(start_pos, from.length(), to);
+        start_pos += to.length();
+    }
 }
 
-QtTextToSpeechHandler::~QtTextToSpeechHandler() {
-    QObject::disconnect(tts, &QTextToSpeech::sayingWord, nullptr, nullptr);
-    QObject::disconnect(tts, &QTextToSpeech::stateChanged, nullptr, nullptr);
-    delete tts;
-}
+std::string translate_key_mapping_to_macos(std::string mapping){
 
-void QtTextToSpeechHandler::say(QString text) {
-    tts->say(text);
-}
+    string_replace_all(mapping, "D", "⌘");
+    string_replace_all(mapping, "C", "^");
+    string_replace_all(mapping, "S", "⇧");
 
-void QtTextToSpeechHandler::stop() {
-    tts->stop();
-}
+    string_replace_all(mapping, "<left>", "◀");
+    string_replace_all(mapping, "<up>", "▲");
+    string_replace_all(mapping, "<right>", "▶");
+    string_replace_all(mapping, "<down>", "▼");
 
-void QtTextToSpeechHandler::pause() {
-    tts->pause(QTextToSpeech::BoundaryHint::Immediate);
-}
+    string_replace_all(mapping, "<backspace>", "⌫");
+    string_replace_all(mapping, "<pageup>", "↑");
+    string_replace_all(mapping, "<pagedown>", "↓");
 
-void QtTextToSpeechHandler::set_rate(float rate) {
-    tts->setRate(rate);
-}
-
-bool QtTextToSpeechHandler::is_pausable() {
-    return tts->engineCapabilities().testFlag(QTextToSpeech::Capability::PauseResume);
-}
-
-bool QtTextToSpeechHandler::is_word_by_word() {
-    return tts->engineCapabilities().testFlag(QTextToSpeech::Capability::WordByWordProgress);
-}
-
-void QtTextToSpeechHandler::set_word_callback(std::function<void(int, int)> callback) {
-    QObject::disconnect(tts, &QTextToSpeech::sayingWord, nullptr, nullptr);
-    word_callback = callback;
-
-    QObject::connect(tts, &QTextToSpeech::sayingWord, [&](const QString& word, qsizetype id, qsizetype start, qsizetype length) {
-        word_callback.value()(start, length);
-    });
-}
-
-void QtTextToSpeechHandler::set_state_change_callback(std::function<void(QString)> callback) {
-    QObject::disconnect(tts, &QTextToSpeech::stateChanged, nullptr, nullptr);
-    state_change_callback = callback;
-
-    QObject::connect(tts, &QTextToSpeech::stateChanged, [&](QTextToSpeech::State state) {
-        QString new_state_string = QVariant::fromValue(state).toString();
-
-        state_change_callback.value()(new_state_string);
-    });
-}
-
-void QtTextToSpeechHandler::set_external_state_change_callback(std::function<void(QString)> callback) {
-}
-
-
-void QtTextToSpeechHandler::set_on_app_pause_callback(std::function<QString()>){
-
-}
-
-void QtTextToSpeechHandler::set_on_app_resume_callback(std::function<void(bool, bool, int)>){
-
-}
-
-QString translate_key_mapping_to_macos(QString mapping){
-
-    mapping = mapping.replace("D", "⌘");
-    mapping = mapping.replace("C", "^");
-    mapping = mapping.replace("S", "⇧");
-
-    mapping = mapping.replace("<left>", "◀");
-    mapping = mapping.replace("<up>", "▲");
-    mapping = mapping.replace("<right>", "▶");
-    mapping = mapping.replace("<down>", "▼");
-    
-
-    mapping = mapping.replace("<backspace>", "⌫");
-    mapping = mapping.replace("<pageup>", "↑");
-    mapping = mapping.replace("<pagedown>", "↓");
-
-    mapping.replace("--", "<temp>");
+    string_replace_all(mapping, "--", "<temp>");
     if (mapping.size() > 1){
-        mapping.replace("-", "");
+        string_replace_all(mapping, "-", "");
     }
-    mapping.replace("<temp>", "-");
+    string_replace_all(mapping, "<temp>", "-");
 
-
-    if (mapping.startsWith("<") && mapping.endsWith(">")){
-        return mapping.mid(1, mapping.size()-2);
+    if (mapping.size() >= 2 && mapping.front() == '<' && mapping.back() == '>'){
+        return mapping.substr(1, mapping.size() - 2);
     }
 
     return mapping;
 }
 
-#ifdef SIOYEK_ANDROID
-
-AndroidTextToSpeechHandler::AndroidTextToSpeechHandler() {
-}
-
-void AndroidTextToSpeechHandler::say(QString text) {
-    android_tts_say(text);
-}
-
-void AndroidTextToSpeechHandler::stop() {
-    android_tts_stop();
-}
-
-void AndroidTextToSpeechHandler::pause() {
-    android_tts_pause();
-}
-
-void AndroidTextToSpeechHandler::set_rate(float rate) {
-    android_tts_set_rate(std::pow(4.0f, rate));
-}
-
-bool AndroidTextToSpeechHandler::is_pausable() {
-    return true;
-}
-
-bool AndroidTextToSpeechHandler::is_word_by_word() {
-    return true;
-}
-
-void AndroidTextToSpeechHandler::set_word_callback(std::function<void(int, int)> callback) {
-    android_global_word_callback = callback;
-}
-
-void AndroidTextToSpeechHandler::set_state_change_callback(std::function<void(QString)> callback) {
-    android_global_state_change_callback = callback;
-}
-
-void AndroidTextToSpeechHandler::set_external_state_change_callback(std::function<void(QString)> callback) {
-    android_global_external_state_change_callback = callback;
-}
-
-void AndroidTextToSpeechHandler::set_on_app_pause_callback(std::function<QString()> callback){
-    android_global_on_android_app_pause_callback = callback;
-}
-
-void AndroidTextToSpeechHandler::set_on_app_resume_callback(std::function<void(bool, bool, int)> callback){
-    android_global_resume_state_callback = callback;
-}
-#endif
-
-
-bool is_platform_meta_pressed(QKeyEvent* kevent){
-#ifdef Q_OS_MACOS
-        return (kevent->modifiers() & Qt::ControlModifier);
+bool is_platform_meta_pressed(const SioyekKeyEvent* kevent){
+    if (!kevent) return false;
+#ifdef __APPLE__
+    return kevent->is_control;
 #else
-        return (kevent->modifiers() & Qt::MetaModifier);
+    return kevent->is_meta;
 #endif
 }
 
-bool is_platform_control_pressed(QKeyEvent* kevent){
-#ifdef Q_OS_MACOS
-        return (kevent->modifiers() & Qt::MetaModifier);
+bool is_platform_control_pressed(const SioyekKeyEvent* kevent){
+    if (!kevent) return false;
+#ifdef __APPLE__
+    return kevent->is_meta;
 #else
-        return (kevent->modifiers() & Qt::ControlModifier);
+    return kevent->is_control;
 #endif
 }
 

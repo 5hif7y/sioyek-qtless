@@ -10,21 +10,18 @@
 #include <deque>
 #include <regex>
 
-//#include <Windows.h>
-#include <qstandarditemmodel.h>
-#include <qdatetime.h>
+#include <chrono>
+#include <ctime>
 
 #include <mupdf/fitz.h>
-#include <qobject.h>
-#include <qnetworkreply.h>
-#include <qjsondocument.h>
-#include <qurlquery.h>
+#include "simple_json.h"
 
 #include "book.h"
 #include "coordinates.h"
 
 class CachedChecksummer;
 class DatabaseManager;
+class QStandardItemModel;
 
 class CharacterIterator {
     fz_stext_block* block = nullptr;
@@ -97,7 +94,7 @@ private:
     std::wstring super_fast_search_index;
     std::vector<int> super_fast_page_begin_indices;
 
-    QJsonObject extras;
+    JsonObject extras;
 
     // DEPRECATED a page offset which could manually be set to make the page numbers correct
     // on PDF files with page numbers that start at a number other than 1. This is now
@@ -118,7 +115,6 @@ private:
     std::unordered_map<int, std::vector<PdfLink>> cached_merged_pdf_links;
     std::unordered_map<int, std::vector<PagelessDocumentRect>> cached_flat_words;
     std::unordered_map<int, std::vector<std::vector<PagelessDocumentRect>>> cached_flat_word_chars;
-    QStandardItemModel* cached_toc_model = nullptr;
 
     // accumulated page heights (i.e. the height of the page plus the height of all the pages before it)
     std::vector<float> accum_page_heights;
@@ -148,7 +144,7 @@ private:
     bool should_render_annotations = true;
     bool should_reload_annotations = false;
 
-    QDateTime last_update_time;
+    std::chrono::system_clock::time_point last_update_time;
     CachedChecksummer* checksummer;
 
     // we do some of the document processing in a background thread (for example indexing all the
@@ -200,7 +196,7 @@ public:
     std::vector<Portal> get_intersecting_visible_portals(float absrange_begin, float absrange_end);
     CachedPageIndex& get_page_index(int page);
     void fill_search_result(SearchResult* result);
-    QString get_rest_of_document_pages_text(int from);
+    std::wstring get_rest_of_document_pages_text(int from);
     int get_page_offset_into_super_fast_index(int from);
     int get_page_from_character_offset(int offset);
 
@@ -253,9 +249,10 @@ public:
     bool has_toc();
     const std::vector<std::wstring>& get_flat_toc_names();
     const std::vector<int>& get_flat_toc_pages();
+    QStandardItemModel* get_toc_model() { return nullptr; }
     bool open(bool* invalid_flag, bool force_load_dimensions = false, std::string password = "", bool temp = false);
     void reload(std::string password = "");
-    QDateTime get_last_edit_time();
+    int64_t get_last_edit_time();
     unsigned int get_milies_since_last_document_update_time();
     unsigned int get_milies_since_last_edit_time();
     float get_page_height(int page_index);
@@ -276,7 +273,6 @@ public:
     DocumentPos absolute_to_page_pos(AbsoluteDocumentPos absolute_pos);
     DocumentPos absolute_to_page_pos_uncentered(AbsoluteDocumentPos absolute_pos);
     DocumentRect absolute_to_page_rect(AbsoluteRect abs_rect);
-    QStandardItemModel* get_toc_model();
     int get_offset_page_number(float y_offset);
     void index_document(bool* invalid_flag);
     void stop_indexing();
@@ -306,10 +302,10 @@ public:
 
     bool load_extras();
     bool persist_extras();
-    std::optional<QVariant> get_extra(QString name);
+    std::optional<JsonValue> get_extra(const std::string& name);
 
     template<typename T>
-    void set_extra(QString name, T value) {
+    void set_extra(const std::string& name, T value) {
         extras[name] = value;
     }
 
@@ -394,7 +390,7 @@ public:
         std::vector<std::wstring>* line_texts = nullptr,
         std::vector<std::vector<PagelessDocumentRect>>* out_line_rects = nullptr);
 
-    std::wstring get_addtional_sioyek_file_path(QString type);
+    std::wstring get_addtional_sioyek_file_path(const std::string& type);
     std::wstring get_drawings_file_path();
     std::wstring get_scratchpad_file_path();
     std::wstring get_extras_file_path();
@@ -431,10 +427,10 @@ public:
     int find_reference_page_with_reference_text(std::wstring query);
     std::optional<DocumentPos> find_abbreviation(std::wstring abbr, std::vector<DocumentRect>& overview_highlight_rects);
 
-    QJsonArray get_bookmarks_json();
-    QJsonArray get_highlights_json();
-    QJsonArray get_portals_json();
-    QJsonArray get_marks_json();
+    JsonArray get_bookmarks_json();
+    JsonArray get_highlights_json();
+    JsonArray get_portals_json();
+    JsonArray get_marks_json();
 
     std::wstring get_detected_paper_name_if_exists();
     std::wstring& get_super_fast_search_index();

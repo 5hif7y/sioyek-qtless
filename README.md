@@ -1,4 +1,8 @@
-# Sioyek
+# Sioyek (`sioyek-qtless` fork)
+
+> **Qt-free port (SDL2 + OpenGL + FreeType2):** See [README-QTLESS.md](README-QTLESS.md), [docs/README.md](docs/README.md), and [docs/08_RIESGOS_Y_LIMITACIONES_DEL_PORTE.md](docs/08_RIESGOS_Y_LIMITACIONES_DEL_PORTE.md) for architecture, build instructions, Arch `PKGBUILD`, and verified limitations.
+
+---
 
 Sioyek is a PDF viewer with a focus on textbooks and research papers.
 

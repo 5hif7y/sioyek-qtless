@@ -1,8 +1,6 @@
 #pragma once
-#include <QString>
-#include <qsortfilterproxymodel.h>
+#include "compat.h"
 #include <map>
-#include <qmap.h>
 
 extern "C" {
     #include "fzf/fzf.h"

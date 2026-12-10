@@ -1,13 +1,11 @@
 #pragma once
 #include <string>
 #include <unordered_map>
-#include <qcryptographichash.h>
-#include <qstring.h>
-#include <qfile.h>
 #include <utility>
 #include <optional>
+#include <vector>
 
-std::string compute_checksum(const QString& file_name, QCryptographicHash::Algorithm hash_algorithm);
+std::string compute_checksum(const std::wstring& file_name);
 
 class CachedChecksummer {
 private:

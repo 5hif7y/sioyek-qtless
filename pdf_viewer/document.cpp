@@ -4,18 +4,15 @@
 #include <cmath>
 #include "coordinates.h"
 #include "utf8.h"
-#include <qfileinfo.h>
-#include <qdatetime.h>
+#include <filesystem>
+#include <fstream>
+#include <chrono>
+#include <ctime>
+#include <cwctype>
 #include <map>
 #include <regex>
-#include <qcryptographichash.h>
-#include <qjsondocument.h>
 #include "path.h"
-#include <qjsonarray.h>
-#include <qjsonobject.h>
-#include <qjsondocument.h>
-#include <qdir.h>
-#include <qstandardpaths.h>
+#include "simple_json.h"
 #include <set>
 
 #include <mupdf/pdf.h>
@@ -45,7 +42,6 @@ extern bool FORCE_CUSTOM_LINE_ALGORITHM;
 extern bool SUPER_FAST_SEARCH;
 extern float EPUB_WIDTH;
 extern float EPUB_HEIGHT;
-extern QString EPUB_TEMPLATE;
 extern float EPUB_FONT_SIZE;
 extern std::wstring EPUB_CSS;
 //extern std::vector<float> embedding_weights;
@@ -639,7 +635,7 @@ Document::Document(fz_context* context, std::wstring file_name, DatabaseManager*
     file_name(file_name),
     checksummer(checksummer),
     doc(nullptr) {
-    last_update_time = QDateTime::currentDateTime();
+    last_update_time = std::chrono::system_clock::now();
     should_render_annotations = SHOULD_RENDER_PDF_ANNOTATIONS;
 }
 
@@ -954,21 +950,27 @@ fz_link* Document::get_page_links(int page_number) {
     return res;
 }
 
-QDateTime Document::get_last_edit_time() {
-    QFileInfo info(QString::fromStdWString(get_path()));
-    return info.lastModified();
+int64_t Document::get_last_edit_time() {
+    std::error_code ec;
+    auto ftime = std::filesystem::last_write_time(std::filesystem::path(get_path()), ec);
+    if (ec) return 0;
+    auto sctp = std::chrono::file_clock::to_sys(ftime);
+    return std::chrono::duration_cast<std::chrono::milliseconds>(sctp.time_since_epoch()).count();
 }
 
 unsigned int Document::get_milies_since_last_document_update_time() {
-    QDateTime now = QDateTime::currentDateTime();
-    return last_update_time.msecsTo(now);
-
+    auto now = std::chrono::system_clock::now();
+    auto diff = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_update_time).count();
+    return diff > 0 ? static_cast<unsigned int>(diff) : 0;
 }
 
 unsigned int Document::get_milies_since_last_edit_time() {
-    QDateTime last_modified_time = get_last_edit_time();
-    QDateTime now = QDateTime::currentDateTime();
-    return last_modified_time.msecsTo(now);
+    std::error_code ec;
+    auto ftime = std::filesystem::last_write_time(std::filesystem::path(get_path()), ec);
+    if (ec) return 0;
+    auto now_file = std::filesystem::file_time_type::clock::now();
+    auto diff = std::chrono::duration_cast<std::chrono::milliseconds>(now_file - ftime).count();
+    return diff > 0 ? static_cast<unsigned int>(diff) : 0;
 }
 
 Document::~Document() {
@@ -1012,7 +1014,7 @@ void Document::reload(std::string password) {
 bool Document::open(bool* invalid_flag, bool force_load_dimensions, std::string password, bool temp) {
     load_extras();
 
-    last_update_time = QDateTime::currentDateTime();
+    last_update_time = std::chrono::system_clock::now();
     if (doc == nullptr) {
         fz_try(context) {
             //			doc = fz_open_document(context, utf8_encode(file_name).c_str());
@@ -1346,17 +1348,6 @@ DocumentPos Document::absolute_to_page_pos_uncentered(AbsoluteDocumentPos absolu
     return absolute_to_page_pos(absolute_pos);
 }
 
-QStandardItemModel* Document::get_toc_model() {
-    if (!cached_toc_model) {
-        if (USE_PAGE_LABELS_IN_TABLE_OF_CONTENTS){
-            cached_toc_model = get_model_from_toc(get_toc(), page_labels);
-        }
-        else{
-            cached_toc_model = get_model_from_toc(get_toc(), {});
-        }
-    }
-    return cached_toc_model;
-}
 
 
 int Document::get_offset_page_number(float y_offset) {
@@ -1516,14 +1507,11 @@ std::vector<IndexedData> Document::find_equation_with_string(std::wstring equati
 }
 
 std::vector<IndexedData> Document::find_generic_with_string(std::wstring equation_name, int page_number) {
-    QString qtext = QString::fromStdWString(equation_name);
-
     std::vector<IndexedData> res;
-
-    QStringList parts = qtext.split(' ');
-    if (parts.size() == 2) {
-        std::wstring type = parts.at(0).toStdWString();
-        std::wstring ref = parts.at(1).toStdWString();
+    size_t space_idx = equation_name.find(L' ');
+    if (space_idx != std::wstring::npos && equation_name.find(L' ', space_idx + 1) == std::wstring::npos) {
+        std::wstring type = equation_name.substr(0, space_idx);
+        std::wstring ref = equation_name.substr(space_idx + 1);
 
         std::vector<DocumentPos> positions = find_generic_locations(type, ref);
         for (auto pos : positions) {
@@ -2346,20 +2334,20 @@ PdfOutlineResult build_pdf_outline_tree(
     return result;
 }
 
-QJsonObject json_object_from_toc_node(const TocNode* node){
+JsonObject json_object_from_toc_node(const TocNode* node){
 
     if (node == nullptr) {
-        return QJsonObject();
+        return JsonObject();
     }
 
-    QJsonObject result;
+    JsonObject result;
     result["page"] = node->page;
-    result["title"] = QString::fromStdWString(node->title);
+    result["title"] = utf8_encode(node->title);
     result["x"] = node->x;
     result["y"] = node->y;
 
     if (node->children.size() > 0){
-        QJsonArray children;
+        JsonArray children;
 
         for (const TocNode* child : node->children) {
             children.append(json_object_from_toc_node(child));
@@ -2372,17 +2360,17 @@ QJsonObject json_object_from_toc_node(const TocNode* node){
 }
 
 void Document::export_generated_toc(std::wstring new_file_path) {
-    QJsonDocument doc;
+    JsonDocument doc;
 
-    QJsonArray top_level_objects;
+    JsonArray top_level_objects;
     for (const TocNode* node : created_top_level_toc_nodes) {
         top_level_objects.append(json_object_from_toc_node(node));
     }
     doc.setArray(top_level_objects);
 
-    QFile json_file(QString::fromStdWString(new_file_path));
-    if (json_file.open(QFile::WriteOnly)){
-        json_file.write(doc.toJson());
+    std::ofstream json_file{std::filesystem::path(new_file_path)};
+    if (json_file.is_open()){
+        json_file << doc.toJson();
         json_file.close();
     }
 }
@@ -3188,7 +3176,7 @@ std::wstring Document::get_page_label(int page_index) {
         return page_labels[page_index];
     }
     else {
-        return QString::number(page_index + 1).toStdWString();
+        return std::to_wstring(page_index + 1);
     }
 }
 
@@ -3199,10 +3187,11 @@ int Document::get_page_number_with_label(std::wstring page_label) {
                 return i;
             }
         }
-        return QString::fromStdWString(page_label).toInt() - 1;
     }
-    else {
-        return QString::fromStdWString(page_label).toInt() - 1;
+    try {
+        return std::stoi(page_label) - 1;
+    } catch (...) {
+        return -1;
     }
 }
 
@@ -3237,9 +3226,6 @@ void Document::clear_document_caches() {
     }
     cached_page_links.clear();
     cached_merged_pdf_links.clear();
-
-    delete cached_toc_model;
-    cached_toc_model = nullptr;
 
     super_fast_search_index.clear();
     super_fast_page_begin_indices.clear();
@@ -3276,9 +3262,6 @@ int Document::reflow(int page) {
     //	fz_set_user_css(context, encoded.c_str());
     //}
     //else {
-    //	QString temp = EPUB_TEMPLATE;
-    //	std::string encoded = temp.replace("%{line_spacing}", QString::number(EPUB_LINE_SPACING)).toStdString();
-    //	fz_set_user_css(context, encoded.c_str());
     //}
 
     if (EPUB_CSS.size() > 0) {
@@ -3411,15 +3394,19 @@ std::vector<std::wstring> Document::get_page_bib_candidates(int page_number, std
     int bib_index = -1;
 
     for (int i = 0; i < std::min<int>(5, reference_texts.size()); i++) {
-        int last_bib_index = QString::fromStdWString(reference_texts[i]).toLower().lastIndexOf("bibliography");
-        int last_ref_index = QString::fromStdWString(reference_texts[i]).toLower().lastIndexOf("references");
+        std::wstring lower_ref = reference_texts[i];
+        for (auto& c : lower_ref) c = std::towlower(c);
+        size_t last_bib_pos = lower_ref.rfind(L"bibliography");
+        size_t last_ref_pos = lower_ref.rfind(L"references");
+        int last_bib_index = (last_bib_pos != std::wstring::npos) ? (int)last_bib_pos : -1;
+        int last_ref_index = (last_ref_pos != std::wstring::npos) ? (int)last_ref_pos : -1;
         int len = -1;
 
         if (last_bib_index != -1) {
-            len = std::string("bibligraphy").size();
+            len = (int)std::wstring(L"bibliography").size();
         }
         if (last_ref_index != -1) {
-            len = std::string("references").size();
+            len = (int)std::wstring(L"references").size();
         }
 
         int last_index = std::max(last_bib_index, last_ref_index);
@@ -3458,11 +3445,10 @@ std::optional<std::pair<std::wstring, PagelessDocumentRect>> Document::get_page_
         bib_text_prefixes.push_back(bib.substr(0, reference_text.size() + 5));
     }
 
-    QString reference_text_qstring = QString::fromStdWString(reference_text);
     std::string encoded_reference_text = utf8_encode(reference_text);
 
     for (int i = 0; i < bib_text_prefixes.size(); i++) {
-        if (QString::fromStdWString(bib_text_prefixes[i]).indexOf(reference_text_qstring) != -1) {
+        if (bib_text_prefixes[i].find(reference_text) != std::wstring::npos) {
             return std::make_pair(bib_texts_[i], bib_rects[i]);
         }
     }
@@ -3502,7 +3488,7 @@ void Document::add_freehand_drawing(FreehandDrawing new_drawing) {
 
 void Document::undo_freehand_drawing() {
     int most_recent_page_index = -1;
-    QDateTime most_recent_page_time;
+    std::string most_recent_page_time = "";
 
     drawings_mutex.lock();
     for (auto& [page, drawings] : page_freehand_drawings) {
@@ -3512,7 +3498,7 @@ void Document::undo_freehand_drawing() {
                 most_recent_page_time = drawings[drawings.size() - 1].creattion_time;
             }
             else {
-                if (drawings[drawings.size() - 1].creattion_time.secsTo(most_recent_page_time) > 0) {
+                if (drawings[drawings.size() - 1].creattion_time > most_recent_page_time) {
                     most_recent_page_index = page;
                     most_recent_page_time = drawings[drawings.size() - 1].creattion_time;
                 }
@@ -3571,16 +3557,20 @@ void Document::delete_page_intersecting_drawings(int page, AbsoluteRect absolute
     is_drawings_dirty = true;
 }
 
-std::wstring Document::get_addtional_sioyek_file_path(QString type) {
+std::wstring Document::get_addtional_sioyek_file_path(const std::string& type) {
     if (ANNOTATIONS_DIR_PATH.size() == 0) {
         Path path = Path(file_name);
-        QString filename = QString::fromStdWString(path.filename().value());
-        QString drawing_file_name = filename + ".sioyek." + type;
-        return path.file_parent().slash(drawing_file_name.toStdWString()).get_path();
+        std::wstring filename = path.filename().value();
+        std::wstring drawing_file_name = filename + L".sioyek." + utf8_decode(type);
+        return path.file_parent().slash(drawing_file_name).get_path();
     }
     else {
         Path parent_path(ANNOTATIONS_DIR_PATH);
-        std::wstring escaped_path = (QString::fromStdWString(file_name).replace("/", "_").replace("\\", "_").replace(":", "_") + ".sioyek." + type).toStdWString();
+        std::wstring escaped_path = file_name;
+        for (auto& ch : escaped_path) {
+            if (ch == L'/' || ch == L'\\' || ch == L':') ch = L'_';
+        }
+        escaped_path += L".sioyek." + utf8_decode(type);
         return parent_path.slash(escaped_path).get_path();
 
     }
@@ -3588,23 +3578,11 @@ std::wstring Document::get_addtional_sioyek_file_path(QString type) {
 
 std::wstring Document::get_drawings_file_path() {
     Path path = Path(file_name);
-#ifdef SIOYEK_ANDROID
-    if (file_name == L":/tutorial.pdf") {
-        QString parent_path = QStandardPaths::standardLocations(QStandardPaths::AppDataLocation).at(0);
-        return Path(parent_path.toStdWString()).slash(L"tutorial.pdf.sioyek.drawings").get_path();
-    }
-#endif
     return get_addtional_sioyek_file_path("drawings");
 }
 
 std::wstring Document::get_scratchpad_file_path() {
     Path path = Path(file_name);
-#ifdef SIOYEK_ANDROID
-    if (file_name == L":/tutorial.pdf") {
-        QString parent_path = QStandardPaths::standardLocations(QStandardPaths::AppDataLocation).at(0);
-        return Path(parent_path.toStdWString()).slash(L"tutorial.pdf.sioyek.scratchpad").get_path();
-    }
-#endif
     return get_addtional_sioyek_file_path("scratchpad");
 }
 
@@ -3614,16 +3592,18 @@ std::wstring Document::get_extras_file_path() {
 
 bool Document::annotations_file_exists() {
     std::wstring file_path = get_annotations_file_path();
-    return QFileInfo(QString::fromStdWString(file_path)).exists();
+    std::error_code ec;
+    return std::filesystem::exists(std::filesystem::path(file_path), ec);
 }
 
 bool Document::annotations_file_is_newer_than_database() {
     std::wstring file_path = get_annotations_file_path();
-    QFileInfo file_info(QString::fromStdWString(file_path));
-    QFileInfo database_file_info(QString::fromStdWString(SHARED_DATABASE_PATH));
+    std::error_code ec;
+    auto file_p = std::filesystem::path(file_path);
+    auto db_p = std::filesystem::path(SHARED_DATABASE_PATH);
 
-    if (file_info.exists() && database_file_info.exists()) {
-        return file_info.lastModified() > database_file_info.lastModified();
+    if (std::filesystem::exists(file_p, ec) && std::filesystem::exists(db_p, ec)) {
+        return std::filesystem::last_write_time(file_p, ec) > std::filesystem::last_write_time(db_p, ec);
     }
 
     return false;
@@ -3631,12 +3611,6 @@ bool Document::annotations_file_is_newer_than_database() {
 
 std::wstring Document::get_annotations_file_path() {
     Path path = Path(file_name);
-#ifdef SIOYEK_ANDROID
-    if (file_name == L":/tutorial.pdf") {
-        QString parent_path = QStandardPaths::standardLocations(QStandardPaths::AppDataLocation).at(0);
-        return Path(parent_path.toStdWString()).slash(L"tutorial.pdf.sioyek.annotations").get_path();
-    }
-#endif
     return get_addtional_sioyek_file_path("annotations");
 }
 
@@ -3677,12 +3651,14 @@ void Document::load_annotations(bool sync) {
 
     std::wstring annotation_fille_path = get_annotations_file_path();
 
-    QFile json_file(QString::fromStdWString(annotation_fille_path));
-    if (json_file.open(QFile::ReadOnly)) {
-        QJsonDocument json_document = QJsonDocument().fromJson(json_file.readAll());
+    std::ifstream json_file{std::filesystem::path(annotation_fille_path)};
+    if (json_file.is_open()) {
+        std::string content((std::istreambuf_iterator<char>(json_file)), std::istreambuf_iterator<char>());
         json_file.close();
 
-        QJsonObject root = json_document.object();
+        JsonDocument json_document = JsonDocument::fromJson(content);
+
+        JsonObject root = json_document.object();
         std::vector<BookMark> file_bookmarks = load_from_json_array<BookMark>(root["bookmarks"].toArray());
         std::vector<Highlight> file_highlights = load_from_json_array<Highlight>(root["highlights"].toArray());
         std::vector<Mark> file_marks = load_from_json_array<Mark>(root["marks"].toArray());
@@ -3779,39 +3755,42 @@ void Document::load_drawings() {
 
     std::wstring drawing_file_path = get_drawings_file_path();
 
-    QFile json_file(QString::fromStdWString(drawing_file_path));
-    if (json_file.open(QFile::ReadOnly)) {
-        QJsonDocument json_document = QJsonDocument().fromJson(json_file.readAll());
+    std::ifstream json_file{std::filesystem::path(drawing_file_path)};
+    if (json_file.is_open()) {
+        std::string content((std::istreambuf_iterator<char>(json_file)), std::istreambuf_iterator<char>());
         json_file.close();
 
-        QJsonObject root = json_document.object();
-        QJsonObject drawings_object = root["drawings"].toObject();
+        JsonDocument json_document = JsonDocument::fromJson(content);
+
+        JsonObject root = json_document.object();
+        JsonObject drawings_object = root["drawings"].toObject();
         page_freehand_drawings.clear();
         is_drawings_dirty = false;
 
-        for (auto& page_str : drawings_object.keys()) {
-            int page_number = page_str.toInt();
-            QJsonArray page_drawings_array = drawings_object[page_str].toArray();
-            for (auto val : page_drawings_array) {
-                QJsonObject drawing_object = val.toObject();
+        for (auto& [page_str, page_val] : drawings_object) {
+            int page_number = 0;
+            try { page_number = std::stoi(page_str); } catch (...) { continue; }
+            JsonArray page_drawings_array = page_val.toArray();
+            for (auto& val : page_drawings_array) {
+                JsonObject drawing_object = val.toObject();
                 FreehandDrawing drawing;
 
-                drawing.creattion_time = QDateTime::fromString(drawing_object["creation_time"].toString(), Qt::ISODate);
-                drawing.type = drawing_object["type"].toInt();
+                drawing.creattion_time = drawing_object["creation_time"].toString();
+                drawing.type = (char)drawing_object["type"].toInt();
 
                 if (drawing_object.contains("alpha")) {
-                    drawing.alpha = drawing_object["alpha"].toDouble();
+                    drawing.alpha = (float)drawing_object["alpha"].toDouble();
                 }
 
-                QJsonArray x_array = drawing_object["point_xs"].toArray();
-                QJsonArray y_array = drawing_object["point_ys"].toArray();
-                QJsonArray t_array = drawing_object["point_thicknesses"].toArray();
+                JsonArray x_array = drawing_object["point_xs"].toArray();
+                JsonArray y_array = drawing_object["point_ys"].toArray();
+                JsonArray t_array = drawing_object["point_thicknesses"].toArray();
 
                 for (int i = 0; i < x_array.size(); i++) {
                     FreehandDrawingPoint point;
-                    point.pos.x = x_array.at(i).toDouble();
-                    point.pos.y = y_array.at(i).toDouble();
-                    point.thickness = t_array.at(i).toDouble();
+                    point.pos.x = (float)x_array.at(i).toDouble();
+                    point.pos.y = (float)y_array.at(i).toDouble();
+                    point.thickness = (float)t_array.at(i).toDouble();
                     drawing.points.push_back(point);
                 }
                 page_freehand_drawings[page_number].push_back(drawing);
@@ -3834,24 +3813,25 @@ void Document::persist_annotations(bool force) {
 
     std::string current_checksum = get_checksum();
 
-    QJsonArray json_bookmarks = export_array(bookmarks, current_checksum);
-    QJsonArray json_highlights = export_array(highlights, current_checksum);
-    QJsonArray json_marks = export_array(marks, current_checksum);
-    QJsonArray json_portals = export_array(portals, current_checksum);
+    JsonArray json_bookmarks = export_array(bookmarks, current_checksum);
+    JsonArray json_highlights = export_array(highlights, current_checksum);
+    JsonArray json_marks = export_array(marks, current_checksum);
+    JsonArray json_portals = export_array(portals, current_checksum);
 
 
-    QJsonObject book_object;
+    JsonObject book_object;
     book_object["bookmarks"] = json_bookmarks;
     book_object["marks"] = json_marks;
     book_object["highlights"] = json_highlights;
     book_object["portals"] = json_portals;
 
-    QJsonDocument json_document(book_object);
+    JsonDocument json_document(book_object);
 
-    QFile output_file(QString::fromStdWString(get_annotations_file_path()));
-    output_file.open(QFile::WriteOnly);
-    output_file.write(json_document.toJson());
-    output_file.close();
+    std::ofstream output_file{std::filesystem::path(get_annotations_file_path())};
+    if (output_file.is_open()) {
+        output_file << json_document.toJson();
+        output_file.close();
+    }
 
     is_annotations_dirty = false;
 }
@@ -3862,21 +3842,21 @@ void Document::persist_drawings(bool force) {
     }
 
     std::wstring drawing_file_path = get_drawings_file_path();
-    QJsonObject root_object;
-    QJsonObject drawings_object;
+    JsonObject root_object;
+    JsonObject drawings_object;
 
     for (auto& [page, drawings] : page_freehand_drawings) {
-        QJsonArray page_drawings_array;
+        JsonArray page_drawings_array;
 
         for (auto& drawing : drawings) {
-            QJsonObject drawing_object;
-            drawing_object["creation_time"] = drawing.creattion_time.toString(Qt::ISODate);
-            drawing_object["type"] = drawing.type;
+            JsonObject drawing_object;
+            drawing_object["creation_time"] = drawing.creattion_time;
+            drawing_object["type"] = (int)drawing.type;
             drawing_object["alpha"] = drawing.alpha;
-            //QJsonArray points;
-            QJsonArray points_xs;
-            QJsonArray points_ys;
-            QJsonArray points_thicknesses;
+            //JsonArray points;
+            JsonArray points_xs;
+            JsonArray points_ys;
+            JsonArray points_thicknesses;
 
             for (auto& p : drawing.points) {
                 points_xs.append(p.pos.x);
@@ -3889,18 +3869,19 @@ void Document::persist_drawings(bool force) {
 
             page_drawings_array.append(drawing_object);
         }
-        drawings_object[QString::number(page)] = page_drawings_array;
+        drawings_object[std::to_string(page)] = page_drawings_array;
     }
     root_object["drawings"] = drawings_object;
 
 
-    QJsonDocument json_doc;
+    JsonDocument json_doc;
     json_doc.setObject(root_object);
 
-    QFile json_file(QString::fromStdWString(drawing_file_path));
-    json_file.open(QFile::WriteOnly);
-    json_file.write(json_doc.toJson());
-    json_file.close();
+    std::ofstream json_file{std::filesystem::path(drawing_file_path)};
+    if (json_file.is_open()) {
+        json_file << json_doc.toJson();
+        json_file.close();
+    }
 
     is_drawings_dirty = false;
 }
@@ -4219,7 +4200,8 @@ std::vector<Portal> Document::get_intersecting_visible_portals(float absrange_be
 
 std::optional<DocumentPos> Document::find_abbreviation(std::wstring abbr, std::vector<DocumentRect>& overview_highlight_rects){
 
-    abbr = QString::fromStdWString(abbr).trimmed().toStdWString();
+    while (!abbr.empty() && iswspace(abbr.front())) abbr.erase(abbr.begin());
+    while (!abbr.empty() && iswspace(abbr.back())) abbr.pop_back();
     if (abbr.size() == 0){
         return {};
     }
@@ -4265,7 +4247,7 @@ std::optional<DocumentPos> Document::find_abbreviation(std::wstring abbr, std::v
 
         // remaining_abbr = abbr with dots removed
         std::wstring remaining_abbr;
-        for (int i = 0; i < abbr.size(); i++) {
+        for (size_t i = 0; i < abbr.size(); i++) {
             if (abbr[i] != '.') {
                 remaining_abbr.push_back(abbr[i]);
             }
@@ -4286,7 +4268,7 @@ std::optional<DocumentPos> Document::find_abbreviation(std::wstring abbr, std::v
                 super_fast_search_index[index] == '-' ||
                 (super_fast_search_index[index] > 127)
                 ) {
-                if (QChar(super_fast_search_index[index+1]).toLower() == QChar(remaining_abbr.back()).toLower()){
+                if (std::towlower(super_fast_search_index[index+1]) == std::towlower(remaining_abbr.back())){
                     remaining_abbr.pop_back();
                     if (remaining_abbr.size() == 0) {
                         break;
@@ -4321,16 +4303,28 @@ std::optional<DocumentPos> Document::find_abbreviation(std::wstring abbr, std::v
 
 int Document::find_reference_page_with_reference_text(std::wstring ref) {
 
-    QStringList parts = QString::fromStdWString(ref).split(QRegularExpression("[ \\w\\(\\);,]"));
-    QString largest_part = "";
-    for (int i = 0; i < parts.size(); i++) {
+    std::vector<std::wstring> parts;
+    std::wstring cur;
+    for (wchar_t c : ref) {
+        if (c == L' ' || c == L'(' || c == L')' || c == L';' || c == L',' || c == L'w' || c == L'\n' || c == L'\t') {
+            if (!cur.empty()) {
+                parts.push_back(cur);
+                cur.clear();
+            }
+        } else {
+            cur.push_back(c);
+        }
+    }
+    if (!cur.empty()) parts.push_back(cur);
+
+    std::wstring largest_part = L"";
+    for (size_t i = 0; i < parts.size(); i++) {
         if (parts.at(i).size() > largest_part.size() ) {
             largest_part = parts.at(i);
         }
     }
 
-
-    std::wstring query = largest_part.toStdWString();
+    std::wstring query = largest_part;
     auto searcher = std::default_searcher(query.begin(), query.end(), pred_case_sensitive);
 
     std::vector<int> found_indices;
@@ -4355,16 +4349,16 @@ int Document::find_reference_page_with_reference_text(std::wstring ref) {
         bool found_all = true;
         std::wstring context_substring = super_fast_search_index.substr(context_first, context_last - context_first);
 
-        for (int i = 0; i < parts.size(); i++) {
-            if (parts[i].size() < 4 && parts[i].startsWith("et")) {
+        for (size_t i = 0; i < parts.size(); i++) {
+            if (parts[i].size() < 4 && parts[i].starts_with(L"et")) {
                 continue;
             }
-            if (parts[i].size() < 5 && parts[i].startsWith("al")) {
+            if (parts[i].size() < 5 && parts[i].starts_with(L"al")) {
                 continue;
             }
 
             if (parts[i].size() > 2) {
-                std::wstring subquery = parts[i].toStdWString();
+                std::wstring subquery = parts[i];
                 auto subsearcher = std::default_searcher(subquery.begin(), subquery.end(), pred_case_sensitive);
                 auto last = super_fast_search_index.begin() + context_last + 1;
                 if (std::search(super_fast_search_index.begin() + context_first, last, subsearcher) == last) {
@@ -4380,7 +4374,7 @@ int Document::find_reference_page_with_reference_text(std::wstring ref) {
     if (filtered_indices.size() > 0) {
 
         int res_page = 0;
-        while ((res_page < super_fast_page_begin_indices.size() - 1) && super_fast_page_begin_indices[res_page + 1] < filtered_indices.back()) {
+        while ((res_page < (int)super_fast_page_begin_indices.size() - 1) && super_fast_page_begin_indices[res_page + 1] < filtered_indices.back()) {
             res_page++;
         }
 
@@ -4390,19 +4384,19 @@ int Document::find_reference_page_with_reference_text(std::wstring ref) {
 
 }
 
-QJsonArray Document::get_bookmarks_json() {
+JsonArray Document::get_bookmarks_json() {
     return export_array(bookmarks, get_checksum());
 }
 
-QJsonArray Document::get_highlights_json() {
+JsonArray Document::get_highlights_json() {
     return export_array(highlights, get_checksum());
 }
 
-QJsonArray Document::get_portals_json() {
+JsonArray Document::get_portals_json() {
     return export_array(portals, get_checksum());
 }
 
-QJsonArray Document::get_marks_json() {
+JsonArray Document::get_marks_json() {
     return export_array(portals, get_checksum());
 }
 
@@ -4468,7 +4462,6 @@ std::wstring Document::detect_paper_name(fz_context* context, fz_document* doc) 
                     }
                 }
 
-                //if (QString::fromStdWString(block_text).startsWith("arXiv")) continue;
                 if (is_block_vertical(block)) continue;
 
                 float average_area = cum_block_char_volumes / num_chars_in_block;
@@ -4638,31 +4631,31 @@ int Document::get_page_offset_into_super_fast_index(int from){
     return super_fast_page_begin_indices[from];
 }
 
-QString Document::get_rest_of_document_pages_text(int from) {
-    if ((from >= 0) && from < super_fast_page_begin_indices.size()) {
-        return QString::fromStdWString(super_fast_search_index.substr(super_fast_page_begin_indices[from]));
+std::wstring Document::get_rest_of_document_pages_text(int from) {
+    if ((from >= 0) && from < (int)super_fast_page_begin_indices.size()) {
+        return super_fast_search_index.substr(super_fast_page_begin_indices[from]);
     }
-    return "";
+    return L"";
 }
 
 int Document::get_page_from_character_offset(int offset){
     int res = 0;
-    while ((res < super_fast_page_begin_indices.size() - 1) && (super_fast_page_begin_indices[res + 1] < offset)){
+    while ((res < (int)super_fast_page_begin_indices.size() - 1) && (super_fast_page_begin_indices[res + 1] < offset)){
         res++;
     }
     return res;
 }
 
 bool Document::load_extras() {
-    QString extras_file_path = QString::fromStdWString(get_extras_file_path());
-    QFileInfo extras_file_info = QFileInfo(extras_file_path);
-    if (extras_file_info.exists()) {
-        QFile extras_file = QFile(extras_file_path);
-        if (extras_file.open(QIODevice::ReadOnly)) {
-            QByteArray data = extras_file.readAll();
-            QJsonDocument json_doc = QJsonDocument::fromJson(data);
-            extras = json_doc.object();
+    std::wstring extras_file_path = get_extras_file_path();
+    std::error_code ec;
+    if (std::filesystem::exists(std::filesystem::path(extras_file_path), ec)) {
+        std::ifstream extras_file{std::filesystem::path(extras_file_path)};
+        if (extras_file.is_open()) {
+            std::string data((std::istreambuf_iterator<char>(extras_file)), std::istreambuf_iterator<char>());
             extras_file.close();
+            JsonDocument json_doc = JsonDocument::fromJson(data);
+            extras = json_doc.object();
             return true;
         }
     }
@@ -4671,14 +4664,13 @@ bool Document::load_extras() {
 }
 
 bool Document::persist_extras() {
-    QString extras_file_path = QString::fromStdWString(get_extras_file_path());
-    QFile extras_file = QFile(extras_file_path);
+    std::wstring extras_file_path = get_extras_file_path();
     if (!extras.isEmpty()) {
-        if (extras_file.open(QIODevice::WriteOnly)) {
-            QJsonDocument doc;
+        std::ofstream extras_file{std::filesystem::path(extras_file_path)};
+        if (extras_file.is_open()) {
+            JsonDocument doc;
             doc.setObject(extras);
-            QByteArray data = doc.toJson();
-            extras_file.write(data);
+            extras_file << doc.toJson();
             extras_file.close();
             return true;
         }
@@ -4686,9 +4678,9 @@ bool Document::persist_extras() {
 
     return false;
 }
-std::optional<QVariant> Document::get_extra(QString name) {
+std::optional<JsonValue> Document::get_extra(const std::string& name) {
     if (extras.find(name) != extras.end()) {
-        return extras[name].toVariant();
+        return extras[name];
     }
     return {};
 }

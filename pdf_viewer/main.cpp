@@ -11,45 +11,7 @@
 #include <QtCore/private/qandroidextras_p.h>
 #endif
 
-#include <QDebug>
-#include <qapplication.h>
-#include <qpushbutton.h>
-#ifndef SIOYEK_QT6
-#include <qopenglwidget.h>
-#endif
-#include <qopenglextrafunctions.h>
-#include <qopenglfunctions.h>
-#include <qopengl.h>
-#include <qwindow.h>
-#include <QKeyEvent>
-#include <qlineedit.h>
-#include <qtreeview.h>
-#include <qsortfilterproxymodel.h>
-#include <qabstractitemmodel.h>
-#include <qopenglshaderprogram.h>
-#include <qtimer.h>
-#include <qdatetime.h>
-#include <qstackedwidget.h>
-#include <qboxlayout.h>
-#include <qlistview.h>
-#include <qstringlistmodel.h>
-#include <qlabel.h>
-#include <qtextedit.h>
-#include <qfilesystemwatcher.h>
-
-#ifndef SIOYEK_QT6
-#include <qdesktopwidget.h>
-#endif
-
-#include <qfontdatabase.h>
-#include <qstandarditemmodel.h>
-#include <qscrollarea.h>
-#include <qdesktopservices.h>
-#include <qprocess.h>
-#include <qstandardpaths.h>
-#include <qcommandlineparser.h>
-#include <qdir.h>
-#include <qsurfaceformat.h>
+#include "compat.h"
 
 #include <mupdf/fitz.h>
 #include "sqlite3.h"

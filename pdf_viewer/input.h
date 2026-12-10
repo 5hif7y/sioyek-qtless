@@ -6,13 +6,13 @@
 #include <optional>
 #include <unordered_map>
 #include <mutex>
-#include <qdatetime.h>
+#include <chrono>
 
+#include "compat.h"
 #include "path.h"
 #include "coordinates.h"
 #include "utils.h"
 
-class QLocalSocket;
 class MainWidget;
 class ConfigManager;
 

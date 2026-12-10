@@ -8,13 +8,8 @@
 #include <variant>
 #include <iomanip>
 
-#include <QDebug>
-#include <qfile.h>
-#include <qjsonarray.h>
-#include <qjsondocument.h>
-#include <qjsonobject.h>
-#include <qjsonvalue.h>
-#include <quuid.h>
+#include "simple_json.h"
+#include <fstream>
 
 #include "checksum.h"
 #include "utils.h"
@@ -490,9 +485,9 @@ static int link_select_callback(void* res_vector, int argc, char** argv, char** 
 //	(static_cast<std::vector<std::tuple<Types...>>*>(res_vector))->push_back(item);
 //}
 
-bool handle_error(const QString& func_name, int error_code, char* error_message) {
+bool handle_error(const std::string& func_name, int error_code, char* error_message) {
     if (error_code != SQLITE_OK) {
-        qDebug() << "SQL Error in " << func_name << " : " << error_message << "\n";
+        std::cerr << "SQL Error in " << func_name << " : " << (error_message ? error_message : "") << "\n";
         sqlite3_free(error_message);
         return false;
     }
@@ -897,13 +892,13 @@ bool DatabaseManager::insert_portal(const std::string& src_document_path,
     std::wstring uuid) {
     std::lock_guard<std::recursive_mutex> lock(db_mutex);
 
-    return generic_insert_run_query("links", { {"src_document", QString::fromStdString(src_document_path)},
-                                              {"dst_document", QString::fromStdString(dst_document_path)},
+    return generic_insert_run_query("links", { {"src_document", src_document_path},
+                                              {"dst_document", dst_document_path},
                                               {"src_offset_y", src_offset_y},
                                               {"dst_offset_x", dst_offset_x},
                                               {"dst_offset_y", dst_offset_y},
                                               {"dst_zoom_level", dst_zoom_level},
-                                              {"uuid", QString::fromStdWString(uuid)},
+                                              {"uuid", uuid},
                                               {"creation_time", "CURRENT_TIMESTAMP"},
                                               {"modification_time", "CURRENT_TIMESTAMP"}
         });
@@ -920,14 +915,14 @@ bool DatabaseManager::insert_visible_portal(const std::string& src_checksum,
     std::wstring uuid) {
     std::lock_guard<std::recursive_mutex> lock(db_mutex);
 
-    return generic_insert_run_query("links", { {"src_document", QString::fromStdString(src_checksum)},
-                                                     {"dst_document", QString::fromStdString(dst_checksum)},
+    return generic_insert_run_query("links", { {"src_document", src_checksum},
+                                                     {"dst_document", dst_checksum},
                                                      {"src_offset_y", src_offset_y},
                                                      {"src_offset_x", src_offset_x},
                                                      {"dst_offset_x", dst_offset_x},
                                                      {"dst_offset_y", dst_offset_y},
                                                      {"dst_zoom_level", dst_zoom_level},
-                                                     {"uuid", QString::fromStdWString(uuid)},
+                                                     {"uuid", uuid},
                                                      {"creation_time", "CURRENT_TIMESTAMP"},
                                                      {"modification_time", "CURRENT_TIMESTAMP"}
                });
@@ -981,7 +976,7 @@ bool DatabaseManager::delete_highlight(const std::string& uuid) {
     std::lock_guard<std::recursive_mutex> lock(db_mutex);
 
     std::wstringstream ss;
-    std::wstring threshold = QString::number(HIGHLIGHT_DELETE_THRESHOLD).toStdWString();
+    std::wstring threshold = std::to_wstring(HIGHLIGHT_DELETE_THRESHOLD);
     ss << std::setprecision(10) << "DELETE FROM highlights where uuid='" << esc(uuid) << "';";
 
     char* error_message = nullptr;
@@ -1454,7 +1449,7 @@ void DatabaseManager::export_json(std::wstring json_file_path, CachedChecksummer
 
     select_opened_books_path_values(prev_doc_checksums);
 
-    QJsonArray document_data_array;
+    JsonArray document_data_array;
 
     for (size_t i = 0; i < prev_doc_checksums.size(); i++) {
 
@@ -1484,37 +1479,37 @@ void DatabaseManager::export_json(std::wstring json_file_path, CachedChecksummer
         select_links(document_checksum, portals);
 
 
-        QJsonArray json_bookmarks = export_array(bookmarks, utf8_encode(prev_doc_checksums[i]));
-        QJsonArray json_highlights = export_array(highlights, utf8_encode(prev_doc_checksums[i]));
-        QJsonArray json_marks = export_array(marks, utf8_encode(prev_doc_checksums[i]));
-        QJsonArray json_portals = export_array(portals, utf8_encode(prev_doc_checksums[i]));
+        JsonArray json_bookmarks = export_array(bookmarks, utf8_encode(prev_doc_checksums[i]));
+        JsonArray json_highlights = export_array(highlights, utf8_encode(prev_doc_checksums[i]));
+        JsonArray json_marks = export_array(marks, utf8_encode(prev_doc_checksums[i]));
+        JsonArray json_portals = export_array(portals, utf8_encode(prev_doc_checksums[i]));
 
-        QJsonObject book_object;
+        JsonObject book_object;
         book_object["offset_x"] = opened_book_state.offset_x;
         book_object["offset_y"] = opened_book_state.offset_y;
         book_object["zoom_level"] = opened_book_state.zoom_level;
-        book_object["checksum"] = QString::fromStdString(document_checksum);
-        book_object["path"] = QString::fromStdWString(path.value());
+        book_object["checksum"] = document_checksum;
+        book_object["path"] = utf8_encode(path.value());
         book_object["bookmarks"] = json_bookmarks;
         book_object["marks"] = json_marks;
         book_object["highlights"] = json_highlights;
         book_object["portals"] = json_portals;
 
-        document_data_array.append(std::move(book_object));
+        document_data_array.push_back(std::move(book_object));
 
         seen_checksums.insert(document_checksum);
     }
 
-    QJsonObject exported_json;
+    JsonObject exported_json;
     exported_json["documents"] = std::move(document_data_array);
 
-    QJsonDocument json_document(exported_json);
+    JsonDocument json_document(exported_json);
 
-
-    QFile output_file(QString::fromStdWString(json_file_path));
-    output_file.open(QFile::WriteOnly);
-    output_file.write(json_document.toJson());
-    output_file.close();
+    std::ofstream output_file(utf8_encode(json_file_path));
+    if (output_file.is_open()) {
+        output_file << json_document.toJson();
+        output_file.close();
+    }
 }
 
 template<typename T>
@@ -1538,21 +1533,23 @@ std::vector<T> get_new_elements(const std::vector<T>& prev_elements, const std::
 void DatabaseManager::import_json(std::wstring json_file_path, CachedChecksummer* checksummer) {
     std::lock_guard<std::recursive_mutex> lock(db_mutex);
 
-    QFile json_file(QString::fromStdWString(json_file_path));
-    json_file.open(QFile::ReadOnly);
-    QJsonDocument json_document = QJsonDocument().fromJson(json_file.readAll());
+    std::ifstream json_file(utf8_encode(json_file_path));
+    if (!json_file.is_open()) return;
+    std::string json_content((std::istreambuf_iterator<char>(json_file)), std::istreambuf_iterator<char>());
     json_file.close();
 
-    QJsonObject imported_json = json_document.object();
-    QJsonArray documents_json_array = imported_json.value("documents").toArray();
+    JsonDocument json_document = JsonDocument::fromJson(json_content);
+
+    JsonObject imported_json = json_document.object();
+    JsonArray documents_json_array = imported_json["documents"].toArray();
 
     //std::vector<JsonDocumentData> imported_documents;
 
-    for (int i = 0; i < documents_json_array.size(); i++) {
+    for (size_t i = 0; i < documents_json_array.size(); i++) {
 
-        QJsonObject current_json_doc = documents_json_array.at(i).toObject();
+        JsonObject current_json_doc = documents_json_array.at(i).toObject();
 
-        std::string checksum = current_json_doc["checksum"].toString().toStdString();
+        std::string checksum = current_json_doc["checksum"].toString();
         //std::wstring path = current_json_doc["path"].toString().toStdWString();
         float offset_x = current_json_doc["offset_x"].toDouble();
         float offset_y = current_json_doc["offset_y"].toDouble();
@@ -1699,7 +1696,7 @@ int DatabaseManager::set_version() {
     std::lock_guard<std::recursive_mutex> lock(db_mutex);
     char* error_message = nullptr;
 
-    std::string query = QString("PRAGMA user_version = %1;").arg(DATABASE_VERSION).toStdString();
+    std::string query = "PRAGMA user_version = " + std::to_string(DATABASE_VERSION) + ";";
     int error_code = sqlite3_exec(global_db, query.c_str(), null_callback, nullptr, &error_message);
     return handle_error("set_version", error_code, error_message);
 }
@@ -1715,7 +1712,7 @@ void DatabaseManager::ensure_schema_compatibility() {
 
     if (database_file_version != DATABASE_VERSION) {
         if (database_file_version >= migrations.size()) {
-            qDebug() << "Error: Invalid database version";
+            std::cerr << "Error: Invalid database version\n";
             return;
         }
 
@@ -1816,19 +1813,19 @@ void DatabaseManager::migrate_version_0_to_1() {
     queries_to_run.push_back("UPDATE links set modification_time=CURRENT_TIMESTAMP;");
 
     for (auto mark_id : all_mark_ids) {
-        queries_to_run.push_back("UPDATE marks set uuid='" + QUuid::createUuid().toString().toStdString() + "' where id=" + std::to_string(mark_id) + ";");
+        queries_to_run.push_back("UPDATE marks set uuid='" + new_uuid_utf8() + "' where id=" + std::to_string(mark_id) + ";");
     }
 
     for (auto bookmark_id : all_bookmark_ids) {
-        queries_to_run.push_back("UPDATE bookmarks set uuid='" + QUuid::createUuid().toString().toStdString() + "' where id=" + std::to_string(bookmark_id) + ";");
+        queries_to_run.push_back("UPDATE bookmarks set uuid='" + new_uuid_utf8() + "' where id=" + std::to_string(bookmark_id) + ";");
     }
 
     for (auto highlight_id : all_highlight_ids) {
-        queries_to_run.push_back("UPDATE highlights set uuid='" + QUuid::createUuid().toString().toStdString() + "' where id=" + std::to_string(highlight_id) + ";");
+        queries_to_run.push_back("UPDATE highlights set uuid='" + new_uuid_utf8() + "' where id=" + std::to_string(highlight_id) + ";");
     }
 
     for (auto portal_id : all_portal_ids) {
-        queries_to_run.push_back("UPDATE links set uuid='" + QUuid::createUuid().toString().toStdString() + "' where id=" + std::to_string(portal_id) + ";");
+        queries_to_run.push_back("UPDATE links set uuid='" + new_uuid_utf8() + "' where id=" + std::to_string(portal_id) + ";");
     }
 
     std::string transaction = "BEGIN TRANSACTION;\n";
@@ -1839,7 +1836,7 @@ void DatabaseManager::migrate_version_0_to_1() {
     transaction += "COMMIT;";
 
     if (!run_schema_query(transaction.c_str())) {
-        qDebug() << "Error: Could not migrate database from version 0 to version 1, rolling back ...";
+        std::cerr << "Error: Could not migrate database from version 0 to version 1, rolling back ...\n";
         run_schema_query("ROLLBACK;");
     }
 
@@ -1915,10 +1912,10 @@ bool DatabaseManager::update_highlight_add_annotation(const std::string& uuid, c
 
     return generic_update_run_query("highlights",
         {
-            {"uuid", QString::fromStdString(uuid)},
+            {"uuid", uuid},
         },
         {
-            {"text_annot",QString::fromStdWString(text_annot)},
+            {"text_annot", text_annot},
             {"modification_time", "CURRENT_TIMESTAMP"},
         });
 }
@@ -1928,10 +1925,10 @@ bool DatabaseManager::update_highlight_type(const std::string& uuid, char new_ty
 
     return generic_update_run_query("highlights",
         {
-            {"uuid", QString::fromStdString(uuid)},
+            {"uuid", uuid},
         },
         {
-            {"type", QChar(new_type)},
+            {"type", new_type},
             {"modification_time", "CURRENT_TIMESTAMP"},
         });
 }
@@ -1940,10 +1937,10 @@ bool DatabaseManager::update_bookmark_change_text(const std::string& uuid, const
     std::lock_guard<std::recursive_mutex> lock(db_mutex);
     return generic_update_run_query("bookmarks",
         {
-            {"uuid", QString::fromStdString(uuid)},
+            {"uuid", uuid},
         },
         {
-            {"desc", QString::fromStdWString(new_text)},
+            {"desc", new_text},
             {"font_size", new_font_size},
             {"modification_time", "CURRENT_TIMESTAMP"},
         });
@@ -1954,7 +1951,7 @@ bool DatabaseManager::update_bookmark_change_position(const std::string& uuid, A
 
     return generic_update_run_query("bookmarks",
         {
-            {"uuid", QString::fromStdString(uuid)},
+            {"uuid", uuid},
         },
         {
             {"offset_y", new_begin.y},
@@ -1972,7 +1969,7 @@ bool DatabaseManager::update_portal_change_src_position(const std::string& uuid,
 
     return generic_update_run_query("links",
         {
-            {"uuid", QString::fromStdString(uuid)},
+            {"uuid", uuid},
         },
         {
             {"src_offset_x", new_pos.x},
@@ -1982,25 +1979,48 @@ bool DatabaseManager::update_portal_change_src_position(const std::string& uuid,
 
 }
 
-std::wstring encode_variant(QVariant var) {
-
-
-    std::vector<QString> specials = { "CURRENT_TIMESTAMP", "datetime('now')" };
-    if ((var.typeId() == QMetaType::QString) || (var.typeId() == QMetaType::QChar)) {
-        if (std::find(specials.begin(), specials.end(), var.toString()) != specials.end()) {
-            return var.toString().toStdWString();
+std::wstring encode_variant(const DbValue& var) {
+    if (std::holds_alternative<std::string>(var)) {
+        const std::string& s = std::get<std::string>(var);
+        if (s == "CURRENT_TIMESTAMP" || s == "datetime('now')") {
+            return utf8_decode(s);
         }
-        return (L"'" + esc(var.toString().toStdWString()) + L"'");
-
+        return L"'" + esc(utf8_decode(s)) + L"'";
     }
-    else {
-        return var.toString().toStdWString();
+    if (std::holds_alternative<std::wstring>(var)) {
+        const std::wstring& ws = std::get<std::wstring>(var);
+        if (ws == L"CURRENT_TIMESTAMP" || ws == L"datetime('now')") {
+            return ws;
+        }
+        return L"'" + esc(ws) + L"'";
     }
+    if (std::holds_alternative<char>(var)) {
+        char c = std::get<char>(var);
+        std::wstring ws(1, (wchar_t)c);
+        return L"'" + esc(ws) + L"'";
+    }
+    if (std::holds_alternative<int>(var)) {
+        return std::to_wstring(std::get<int>(var));
+    }
+    if (std::holds_alternative<int64_t>(var)) {
+        return std::to_wstring(std::get<int64_t>(var));
+    }
+    if (std::holds_alternative<float>(var)) {
+        std::wostringstream ss;
+        ss << std::setprecision(10) << std::get<float>(var);
+        return ss.str();
+    }
+    if (std::holds_alternative<double>(var)) {
+        std::wostringstream ss;
+        ss << std::setprecision(10) << std::get<double>(var);
+        return ss.str();
+    }
+    return L"''";
 }
 
 bool DatabaseManager::generic_update_run_query(std::string table_name,
-    std::vector<std::pair<std::string, QVariant>> selections,
-    std::vector<std::pair<std::string, QVariant>> updated_values) {
+    std::vector<std::pair<std::string, DbValue>> selections,
+    std::vector<std::pair<std::string, DbValue>> updated_values) {
     std::lock_guard<std::recursive_mutex> lock(db_mutex);
     std::wstring query = generic_update_create_query(table_name, selections, updated_values);
 
@@ -2013,7 +2033,7 @@ bool DatabaseManager::generic_update_run_query(std::string table_name,
 }
 
 bool DatabaseManager::generic_insert_run_query(std::string table_name,
-    std::vector<std::pair<std::string, QVariant>> values) {
+    std::vector<std::pair<std::string, DbValue>> values) {
     std::lock_guard<std::recursive_mutex> lock(db_mutex);
     std::wstring query = generic_insert_create_query(table_name, values);
 
@@ -2026,7 +2046,7 @@ bool DatabaseManager::generic_insert_run_query(std::string table_name,
 }
 
 std::wstring DatabaseManager::generic_insert_create_query(std::string table_name,
-    std::vector<std::pair<std::string, QVariant>> values) {
+    std::vector<std::pair<std::string, DbValue>> values) {
     std::lock_guard<std::recursive_mutex> lock(db_mutex);
     std::wstringstream query;
     query << "INSERT INTO " << esc(table_name) << " ( ";
@@ -2060,8 +2080,8 @@ bool DatabaseManager::update_file_name(std::wstring old_name, std::wstring new_n
     std::lock_guard<std::recursive_mutex> lock(db_mutex);
 
     std::wstring query = generic_update_create_query("document_hash",
-        { {"path", QString::fromStdWString(old_name)} },
-        { {"path", QString::fromStdWString(new_name) } });
+        { {"path", old_name} },
+        { {"path", new_name} });
 
     char* error_message = nullptr;
     int error_code = sqlite3_exec(local_db, utf8_encode(query).c_str(), null_callback, 0, &error_message);
@@ -2072,8 +2092,8 @@ bool DatabaseManager::update_file_name(std::wstring old_name, std::wstring new_n
 }
 
 std::wstring DatabaseManager::generic_update_create_query(std::string table_name,
-    std::vector<std::pair<std::string, QVariant>> selections,
-    std::vector<std::pair<std::string, QVariant>> updated_values) {
+    std::vector<std::pair<std::string, DbValue>> selections,
+    std::vector<std::pair<std::string, DbValue>> updated_values) {
     std::lock_guard<std::recursive_mutex> lock(db_mutex);
     std::wstringstream query;
     query << "UPDATE " << esc(table_name) << " SET ";
@@ -2119,10 +2139,10 @@ bool DatabaseManager::insert_annotation(Annotation* annot, std::string document_
     std::lock_guard<std::recursive_mutex> lock(db_mutex);
     auto fields = annot->to_tuples();
     if (dynamic_cast<Portal*>(annot)) {
-        fields.push_back({ "src_document", QString::fromStdString(document_hash) });
+        fields.push_back({ "src_document", document_hash });
     }
     else {
-        fields.push_back({ "document_path", QString::fromStdString(document_hash) });
+        fields.push_back({ "document_path", document_hash });
     }
     return generic_insert_run_query(get_annot_table_name(annot), fields);
 }
@@ -2138,7 +2158,7 @@ bool DatabaseManager::update_annotation(Annotation* annot) {
         }
     }
 
-    return generic_update_run_query(get_annot_table_name(annot), { { "uuid", QString::fromStdString(annot->uuid) } }, fields);
+    return generic_update_run_query(get_annot_table_name(annot), { { "uuid", annot->uuid } }, fields);
 }
 
 bool DatabaseManager::delete_annotation(Annotation* annot) {

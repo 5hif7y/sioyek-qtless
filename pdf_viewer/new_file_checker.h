@@ -1,23 +1,20 @@
 #pragma once
 
 #include <vector>
-#include <qstring.h>
-#include <qfilesystemwatcher.h>
-#include <qdir.h>
+#include <string>
+#include <filesystem>
 
 class MainWidget;
 
 class NewFileChecker {
 private:
-    std::vector<QString> last_files;
-    QString path;
-    QFileSystemWatcher paper_folder_watcher;
-    void get_dir_files_helper(QString parent_path, std::vector<QString>& paths);
-    void register_subdirectories(QString dirpath);
+    std::vector<std::wstring> last_files;
+    std::wstring path;
+    void get_dir_files_helper(const std::filesystem::path& parent_path, std::vector<std::wstring>& paths);
 
 public:
-    std::vector<QString> get_dir_files();
+    std::vector<std::wstring> get_dir_files();
     void update_files();
-    QString get_lastest_new_file_path();
+    std::wstring get_lastest_new_file_path();
     NewFileChecker(std::wstring dirpath, MainWidget* main_widget);
 };

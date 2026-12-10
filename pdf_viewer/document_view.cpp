@@ -1,14 +1,16 @@
 #include <cmath>
+#include <climits>
+#include <cfloat>
+#include <algorithm>
 
 #include "document_view.h"
 #include "checksum.h"
 #include "database.h"
 #include "document.h"
-#include "qlogging.h"
 #include "utils.h"
 #include "config.h"
-#include "ui.h"
 
+extern bool TOUCH_MODE;
 extern float MOVE_SCREEN_PERCENTAGE;
 extern float FIT_TO_PAGE_WIDTH_RATIO;
 extern float RULER_PADDING;
@@ -889,7 +891,7 @@ void DocumentView::fit_to_page_height_and_width_smart() {
 
     float best_zoom_level = 1.0f;
 
-    set_zoom_level(qMin(width_zoom_level, height_zoom_level), true);
+    set_zoom_level(std::min(width_zoom_level, height_zoom_level), true);
     goto_offset_within_page(cp, (height_imbalance / 2.0f + 0.5f) * normal_page_height);
     set_offset_x(-width_imbalance * normal_page_width / 2.0f);
 }
@@ -1420,17 +1422,30 @@ std::vector<SmartViewCandidate> DocumentView::find_line_definitions() {
                 }
             }
             for (int i = 0; i < reference_texts.size(); i++) {
-                if (reference_texts[i].find(L",") != -1) {
+                if (reference_texts[i].find(L",") != std::wstring::npos) {
                     // remove [ and ]
-                    QString references_string = QString::fromStdWString(reference_texts[i].substr(1, reference_texts[i].size()-2));
-                    QStringList parts = references_string.split(',');
+                    std::wstring references_string = reference_texts[i].substr(1, reference_texts[i].size() - 2);
+                    std::vector<std::wstring> parts;
+                    size_t start = 0;
+                    size_t comma = references_string.find(L',');
+                    while (comma != std::wstring::npos) {
+                        parts.push_back(references_string.substr(start, comma - start));
+                        start = comma + 1;
+                        comma = references_string.find(L',', start);
+                    }
+                    parts.push_back(references_string.substr(start));
+
                     int n_chars_seen = 1;
-                    for (int j = 0; j < parts.size(); j++) {
-                        auto index = current_document->find_reference_with_string(parts[j].trimmed().toStdWString(), ruler_page);
+                    for (size_t j = 0; j < parts.size(); j++) {
+                        std::wstring trimmed_part = parts[j];
+                        while (!trimmed_part.empty() && iswspace(trimmed_part.front())) trimmed_part.erase(trimmed_part.begin());
+                        while (!trimmed_part.empty() && iswspace(trimmed_part.back())) trimmed_part.pop_back();
+
+                        auto index = current_document->find_reference_with_string(trimmed_part, ruler_page);
 
                         // range of the substring
                         int rect_range_begin = reference_ranges[i].first + n_chars_seen;
-                        int rect_range_end = rect_range_begin + parts[j].size();
+                        int rect_range_end = rect_range_begin + (int)parts[j].size();
 
 
                         if (index.size() > 0) {
@@ -1440,12 +1455,12 @@ std::vector<SmartViewCandidate> DocumentView::find_line_definitions() {
                             SmartViewCandidate candid;
                             candid.doc = get_document();
                             candid.source_rect = subrects[0];
-                            candid.source_text = parts[j].trimmed().toStdWString();
+                            candid.source_text = trimmed_part;
                             candid.target_pos = DocumentPos{ index[0].page, 0, index[0].y_offset };
                             candid.reference_type = ReferenceType::Reference;
                             reference_positions.push_back(candid);
                         }
-                        n_chars_seen += parts[j].size() + 1;
+                        n_chars_seen += (int)parts[j].size() + 1;
                     }
                 }
                 auto index = current_document->find_reference_with_string(reference_texts[i], ruler_page);
@@ -1820,13 +1835,12 @@ void ScratchPad::get_selected_objects_with_indices(const std::vector<SelectedObj
     }
 }
 
-void ScratchPad::add_pixmap(QPixmap pixmap) {
+void ScratchPad::add_pixmap(RawPixmap pixmap) {
     AbsoluteDocumentPos top_abs_pos = get_bounding_box().bottom_right();
     int top_window_pos = top_abs_pos.to_window(this).y;
 
-    float dpr = pixmap.devicePixelRatio();
-    int pixmap_width = pixmap.width() / dpr;
-    int pixmap_height = pixmap.height() / dpr;
+    int pixmap_width = pixmap.width();
+    int pixmap_height = pixmap.height();
 
     int pixmap_window_left = view_width / 2 - pixmap_width / 2;
     int pixmap_window_right = view_width / 2 + pixmap_width / 2;

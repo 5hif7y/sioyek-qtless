@@ -1,37 +1,47 @@
-#include <qfile.h>
+#include <fstream>
+#include <filesystem>
+#include <iomanip>
+#include <sstream>
+#include <mupdf/fitz.h>
 
 #include "checksum.h"
 
-std::string compute_checksum(const QString& file_name, QCryptographicHash::Algorithm hash_algorithm)
+std::string compute_checksum(const std::wstring& file_name)
 {
-    QFile infile(file_name);
-    qint64 file_size = infile.size();
-    const qint64 buffer_size = 10240;
-
-    if (infile.open(QIODevice::ReadOnly))
+    std::filesystem::path fspath(file_name);
+    std::ifstream infile(fspath, std::ios::binary);
+    if (!infile.is_open())
     {
-        char buffer[buffer_size];
-        int bytes_read;
-        int read_size = qMin(file_size, buffer_size);
-
-        QCryptographicHash hash(hash_algorithm);
-        while (read_size > 0 && (bytes_read = infile.read(buffer, read_size)) > 0)
-        {
-            file_size -= bytes_read;
-            hash.addData(buffer, bytes_read);
-            read_size = qMin(file_size, buffer_size);
-        }
-
-        infile.close();
-        return QString(hash.result().toHex()).toStdString();
+        return "";
     }
-    return "";
+
+    fz_md5 state;
+    fz_md5_init(&state);
+
+    const size_t buffer_size = 65536;
+    char buffer[buffer_size];
+
+    while (infile.read(buffer, buffer_size) || infile.gcount() > 0)
+    {
+        fz_md5_update(&state, reinterpret_cast<const unsigned char*>(buffer), infile.gcount());
+    }
+
+    unsigned char digest[16];
+    fz_md5_final(&state, digest);
+
+    std::ostringstream ss;
+    ss << std::hex << std::setfill('0');
+    for (int i = 0; i < 16; i++)
+    {
+        ss << std::setw(2) << static_cast<unsigned int>(digest[i]);
+    }
+    return ss.str();
 }
 
 CachedChecksummer::CachedChecksummer(const std::vector<std::pair<std::wstring, std::wstring>>* loaded_checksums) {
     if (loaded_checksums) {
         for (const auto& [path, checksum_] : *loaded_checksums) {
-            std::string checksum = QString::fromStdWString(checksum_).toStdString();
+            std::string checksum(checksum_.begin(), checksum_.end());
             cached_checksums[path] = checksum;
             cached_paths[checksum].push_back(path);
         }
@@ -51,7 +61,7 @@ std::string CachedChecksummer::get_checksum(std::wstring file_path) {
     auto cached_checksum = get_checksum_fast(file_path);
 
     if (!cached_checksum) {
-        std::string checksum = compute_checksum(QString::fromStdWString(file_path), QCryptographicHash::Md5);
+        std::string checksum = compute_checksum(file_path);
         cached_checksums[file_path] = checksum;
         cached_paths[checksum].push_back(file_path);
     }
@@ -63,7 +73,7 @@ std::optional<std::wstring> CachedChecksummer::get_path(std::string checksum) {
     const std::vector<std::wstring> paths = cached_paths[checksum];
 
     for (const auto& path_string : paths) {
-        if (QFile::exists(QString::fromStdWString(path_string))) {
+        if (std::filesystem::exists(std::filesystem::path(path_string))) {
             return path_string;
         }
     }

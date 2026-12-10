@@ -1,87 +1,46 @@
-#ifndef SIOYEK_ANDROID
-#ifndef SINGLE_INSTANCE_GUARD_H
-#define SINGLE_INSTANCE_GUARD_H
+#pragma once
 
-#include <QSharedMemory>
-
-#include <QtNetwork/QLocalServer>
-#include <QtNetwork/QLocalSocket>
-
+#include <string>
+#include <vector>
 #include <functional>
-/**
- * This is an control to guarantee that only one application instance exists at
- * any time.
- * It uses shared memory to check that no more than one instance is running at
- * the same time and also it uses Inter Process Communication (IPC) for a
- * secondary application instance to send parameters to the primary application
- * instance before quitting.
- * An Application must be contructed before the control for signals-slot
- * communication to work.
- *
- * Usage example:
- *
- * int main(int argc, char *argv[])
- * {
- *     QApplication app{argc, argv};
- *
- *     ...
- *
- *     RunGuard guard{"Lentigram"};
- *     if (guard.isPrimary()) {
- *         QObject::connect(
- *             &guard,
- *             &RunGuard::messageReceived, [this](const QByteArray &message) {
- *
- *                 ...process message coming from secondary application...
- *
- *                 qDebug() << message;
- *             }
- *         );
- *     } else {
- *         guard.sendMessage(app.arguments().join(' ').toUtf8());
- *         return 0;
- *     }
- *
- *     ...
- *
- *     app.exec();
- * }
- *
- * This code is inspired by the following:
- * https://stackoverflow.com/questions/5006547/qt-best-practice-for-a-single-instance-app-protection
- * https://github.com/itay-grudev/SingleApplication
- */
-class RunGuard : public QObject
-{
-    Q_OBJECT
+#include <memory>
 
+class IpcSocket {
 public:
-    std::function<void(QLocalSocket*)> on_delete;
-    explicit RunGuard(const QString& key);
-    ~RunGuard();
+    int fd = -1;
+    explicit IpcSocket(int f = -1);
+    ~IpcSocket();
 
-    bool isPrimary();
-    bool isSecondary();
-    std::string sendMessage(const QByteArray& message, bool wait=false);
-
-signals:
-    void messageReceived(const QByteArray& message, QLocalSocket* socket);
-
-private slots:
-    void onNewConnection();
-
-private:
-
-    const QString key;
-    const QString sharedMemLockKey;
-    const QString memoryKey;
-
-    QSharedMemory* memory;
-    QLocalServer* server = nullptr;
-
-    void readMessage(QLocalSocket* socket);
+    bool isOpen() const { return fd >= 0; }
+    void write(const std::string& data);
+    void write(const char* data, size_t len);
+    std::string read_all();
+    void close();
 };
 
-#endif // SINGLE_INSTANCE_GUARD_H
+class RunGuard {
+public:
+    std::function<void(IpcSocket*)> on_delete;
+    std::function<void(const std::string& message, IpcSocket* socket)> messageReceived;
 
-#endif // SIOYEK_ANDROID
+    explicit RunGuard(const std::string& key);
+    ~RunGuard();
+
+    bool isPrimary() const { return is_primary; }
+    bool isSecondary() const { return !is_primary; }
+    std::string sendMessage(const std::string& message, bool wait = false);
+
+    void poll_events();
+    int get_server_fd() const { return server_fd; }
+
+private:
+    std::string key;
+    std::string socket_path;
+    bool is_primary = false;
+    int server_fd = -1;
+    std::vector<std::shared_ptr<IpcSocket>> client_sockets;
+
+    void determine_socket_path();
+    void handle_new_connection();
+};
+

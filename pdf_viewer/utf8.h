@@ -30,5 +30,24 @@ DEALINGS IN THE SOFTWARE.
 
 #include "utf8/checked.h"
 #include "utf8/unchecked.h"
+#include <string>
+
+inline std::wstring utf8_decode(const std::string& encoded_str) {
+    std::wstring result;
+    try {
+        utf8::utf8to32(encoded_str.begin(), encoded_str.end(), std::back_inserter(result));
+    } catch (...) {
+    }
+    return result;
+}
+
+inline std::string utf8_encode(const std::wstring& wstr) {
+    std::string result;
+    try {
+        utf8::utf32to8(wstr.begin(), wstr.end(), std::back_inserter(result));
+    } catch (...) {
+    }
+    return result;
+}
 
 #endif // header guard

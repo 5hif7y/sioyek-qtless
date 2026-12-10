@@ -1,22 +1,24 @@
-#ifndef OPEN_WITH_APP_H
-#define OPEN_WITH_APP_H
+#pragma once
 
-#include <QApplication>
-#include <QFileOpenEvent>
+#include "compat.h"
+#include <string>
+#include <vector>
 
-class OpenWithApplication : public QApplication
-{
-    Q_OBJECT
+#include <functional>
+
+class OpenWithApplication : public QApplication {
 public:
-    OpenWithApplication(int& argc, char** argv)
-        : QApplication(argc, argv)
-    {
+    std::function<void(const QString&)> file_ready;
+    int& argc_ref;
+    char** argv_ref;
+    OpenWithApplication(int& argc, char** argv) : argc_ref(argc), argv_ref(argv) {}
+
+    QStringList arguments() const {
+        QStringList res;
+        for (int i = 0; i < argc_ref; ++i) {
+            res.push_back(QString::fromStdString(argv_ref[i]));
+        }
+        return res;
     }
-signals:
-    void file_ready(const QString& file_name);
-
-protected:
-    bool event(QEvent* event) override;
+    int exec();
 };
-
-#endif // OPEN_WITH_APP_H

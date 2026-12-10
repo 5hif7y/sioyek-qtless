@@ -134,18 +134,18 @@ public:
     bool update_file_name(std::wstring old_name, std::wstring new_name);
 
     std::wstring generic_update_create_query(std::string table_name,
-        std::vector<std::pair<std::string, QVariant>> selections,
-        std::vector<std::pair<std::string, QVariant>> updated_values);
+        std::vector<std::pair<std::string, DbValue>> selections,
+        std::vector<std::pair<std::string, DbValue>> updated_values);
 
     std::wstring generic_insert_create_query(std::string table_name,
-        std::vector<std::pair<std::string, QVariant>> values);
+        std::vector<std::pair<std::string, DbValue>> values);
 
     bool generic_update_run_query(std::string table_name,
-        std::vector<std::pair<std::string, QVariant>> selections,
-        std::vector<std::pair<std::string, QVariant>> updated_values);
+        std::vector<std::pair<std::string, DbValue>> selections,
+        std::vector<std::pair<std::string, DbValue>> updated_values);
 
     bool generic_insert_run_query(std::string table_name,
-        std::vector<std::pair<std::string, QVariant>> values);
+        std::vector<std::pair<std::string, DbValue>> values);
 };
 
 

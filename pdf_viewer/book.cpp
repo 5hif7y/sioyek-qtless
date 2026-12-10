@@ -26,84 +26,103 @@ Portal Portal::with_src_offset(float src_offset)
     return res;
 }
 
-QJsonObject Mark::to_json(std::string doc_checksum) const
+JsonObject Mark::to_json(std::string doc_checksum) const
 {
-    QJsonObject res;
+    JsonObject res;
     res["y_offset"] = y_offset;
     res["symbol"] = symbol;
     add_metadata_to_json(res);
     return res;
 }
 
-void Annotation::add_metadata_to_json(QJsonObject& obj) const {
-    obj["creation_time"] = QString::fromStdString(creation_time);
-    obj["modification_time"] = QString::fromStdString(modification_time);
-    obj["uuid"] = QString::fromStdString(uuid);
+void Annotation::add_metadata_to_json(JsonObject& obj) const {
+    obj["creation_time"] = creation_time;
+    obj["modification_time"] = modification_time;
+    obj["uuid"] = uuid;
 }
 
-void Annotation::load_metadata_from_json(const QJsonObject& obj) {
-    if (obj.contains("creation_time")) {
-        creation_time = obj["creation_time"].toString().toStdString();
+void Annotation::load_metadata_from_json(const JsonObject& obj) {
+    auto it_ct = obj.find("creation_time");
+    if (it_ct != obj.end()) {
+        creation_time = it_ct->second.toString();
     }
-    if (obj.contains("modification_time")) {
-        modification_time = obj["modification_time"].toString().toStdString();
+    auto it_mt = obj.find("modification_time");
+    if (it_mt != obj.end()) {
+        modification_time = it_mt->second.toString();
     }
-    if (obj.contains("uuid")) {
-        uuid = obj["uuid"].toString().toStdString();
+    auto it_uuid = obj.find("uuid");
+    if (it_uuid != obj.end()) {
+        uuid = it_uuid->second.toString();
     }
     else {
         uuid = utf8_encode(new_uuid());
     }
 }
 
-std::vector<std::pair<std::string, QVariant>> Annotation::to_tuples() {
-    std::vector<std::pair<std::string, QVariant>> res;
+std::vector<std::pair<std::string, DbValue>> Annotation::to_tuples() {
+    std::vector<std::pair<std::string, DbValue>> res;
 
     add_to_tuples(res);
 
-    res.push_back({ "uuid", QString::fromStdString(uuid) });
-    res.push_back({ "creation_time", QString::fromStdString(creation_time) });
-    res.push_back({ "modification_time", QString::fromStdString(modification_time) });
+    res.push_back({ "uuid", uuid });
+    res.push_back({ "creation_time", creation_time });
+    res.push_back({ "modification_time", modification_time });
 
     return res;
 }
 
-QDateTime Annotation::get_creation_datetime() const {
-    return QDateTime::fromString(QString::fromStdString(creation_time), "yyyy-MM-dd HH:mm:ss");
+static time_t parse_datetime_to_time_t(const std::string& str) {
+    struct tm tm_info;
+    memset(&tm_info, 0, sizeof(tm_info));
+    if (!str.empty() && strptime(str.c_str(), "%Y-%m-%d %H:%M:%S", &tm_info) != nullptr) {
+        return mktime(&tm_info);
+    }
+    return 0;
 }
 
-QDateTime Annotation::get_modification_datetime() const {
-    return QDateTime::fromString(QString::fromStdString(modification_time), "yyyy-MM-dd HH:mm:ss");
+static std::string format_time_t_to_datetime(time_t t) {
+    struct tm tm_info;
+    localtime_r(&t, &tm_info);
+    char buf[32];
+    strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm_info);
+    return std::string(buf);
+}
+
+time_t Annotation::get_creation_datetime() const {
+    return parse_datetime_to_time_t(creation_time);
+}
+
+time_t Annotation::get_modification_datetime() const {
+    return parse_datetime_to_time_t(modification_time);
 }
 
 void Annotation::update_creation_time() {
-    creation_time = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss").toStdString();
+    creation_time = format_time_t_to_datetime(time(nullptr));
     update_modification_time();
 }
 
 void Annotation::update_modification_time() {
-    modification_time = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss").toStdString();
+    modification_time = format_time_t_to_datetime(time(nullptr));
 }
 
-void Mark::from_json(const QJsonObject& json_object)
+void Mark::from_json(const JsonObject& json_object)
 {
-    y_offset = json_object["y_offset"].toDouble();
-    symbol = static_cast<char>(json_object["symbol"].toInt());
+    y_offset = json_object.at("y_offset").toDouble();
+    symbol = static_cast<char>(json_object.at("symbol").toInt());
 
     load_metadata_from_json(json_object);
-
 }
 
-void Mark::add_to_tuples(std::vector<std::pair<std::string, QVariant>>& tuples) {
+void Mark::add_to_tuples(std::vector<std::pair<std::string, DbValue>>& tuples) {
     tuples.push_back({ "offset_y", y_offset });
-    tuples.push_back({ "symbol", QChar(symbol) });
+    tuples.push_back({ "symbol", symbol });
 }
 
-QJsonObject BookMark::to_json(std::string doc_checksum) const
+JsonObject BookMark::to_json(std::string doc_checksum) const
 {
-    QJsonObject res;
+    JsonObject res;
     res["y_offset"] = y_offset_;
-    res["description"] = QString::fromStdWString(description);
+    res["description"] = utf8_encode(description);
     res["begin_x"] = begin_x;
     res["begin_y"] = begin_y;
     res["end_x"] = end_x;
@@ -114,18 +133,17 @@ QJsonObject BookMark::to_json(std::string doc_checksum) const
         res["color_green"] = color[1];
         res["color_blue"] = color[2];
         res["font_size"] = font_size;
-        res["font_face"] = QString::fromStdWString(font_face);
+        res["font_face"] = utf8_encode(font_face);
     }
 
     add_metadata_to_json(res);
 
     return res;
-
 }
 
-void BookMark::add_to_tuples(std::vector<std::pair<std::string, QVariant>>& tuples) {
+void BookMark::add_to_tuples(std::vector<std::pair<std::string, DbValue>>& tuples) {
     tuples.push_back({ "offset_y", y_offset_ });
-    tuples.push_back({ "desc",  QString::fromStdWString(description) });
+    tuples.push_back({ "desc",  description });
     tuples.push_back({ "begin_x",  begin_x });
     tuples.push_back({ "begin_y",  begin_y });
     tuples.push_back({ "end_x",  end_x });
@@ -134,24 +152,24 @@ void BookMark::add_to_tuples(std::vector<std::pair<std::string, QVariant>>& tupl
     tuples.push_back({ "color_green", color[1] });
     tuples.push_back({ "color_blue", color[2] });
     tuples.push_back({ "font_size", font_size });
-    tuples.push_back({ "font_face", QString::fromStdWString(font_face) });
+    tuples.push_back({ "font_face", font_face });
 }
 
-void BookMark::from_json(const QJsonObject& json_object)
+void BookMark::from_json(const JsonObject& json_object)
 {
-    y_offset_ = json_object["y_offset"].toDouble();
-    description = json_object["description"].toString().toStdWString();
-    begin_x = json_object["begin_x"].toDouble();
-    begin_y = json_object["begin_y"].toDouble();
-    end_x = json_object["end_x"].toDouble();
-    end_y = json_object["end_y"].toDouble();
+    y_offset_ = json_object.at("y_offset").toDouble();
+    description = utf8_decode(json_object.at("description").toString());
+    begin_x = json_object.at("begin_x").toDouble();
+    begin_y = json_object.at("begin_y").toDouble();
+    end_x = json_object.at("end_x").toDouble();
+    end_y = json_object.at("end_y").toDouble();
 
     if (json_object.contains("color_red")) {
-        color[0] = json_object["color_red"].toDouble();
-        color[1] = json_object["color_green"].toDouble();
-        color[2] = json_object["color_blue"].toDouble();
-        font_size = json_object["font_size"].toDouble();
-        font_face = json_object["font_face"].toString().toStdWString();
+        color[0] = json_object.at("color_red").toDouble();
+        color[1] = json_object.at("color_green").toDouble();
+        color[2] = json_object.at("color_blue").toDouble();
+        font_size = json_object.at("font_size").toDouble();
+        font_face = utf8_decode(json_object.at("font_face").toString());
     }
 
     load_metadata_from_json(json_object);
@@ -181,47 +199,47 @@ bool BookMark::is_marked() const {
     return (begin_y > -1) && (end_y == -1);
 }
 
-QJsonObject Highlight::to_json(std::string doc_checksum) const
+JsonObject Highlight::to_json(std::string doc_checksum) const
 {
-    QJsonObject res;
+    JsonObject res;
     res["selection_begin_x"] = selection_begin.x;
     res["selection_begin_y"] = selection_begin.y;
     res["selection_end_x"] = selection_end.x;
     res["selection_end_y"] = selection_end.y;
-    res["description"] = QString::fromStdWString(description);
-    res["text_annot"] = QString::fromStdWString(text_annot);
+    res["description"] = utf8_encode(description);
+    res["text_annot"] = utf8_encode(text_annot);
     res["type"] = type;
     add_metadata_to_json(res);
     return res;
 }
 
-void Highlight::add_to_tuples(std::vector<std::pair<std::string, QVariant>>& tuples) {
+void Highlight::add_to_tuples(std::vector<std::pair<std::string, DbValue>>& tuples) {
     tuples.push_back({ "begin_x", selection_begin.x });
     tuples.push_back({ "begin_y", selection_begin.y });
     tuples.push_back({ "end_x", selection_end.x });
     tuples.push_back({ "end_y", selection_end.y });
-    tuples.push_back({ "desc", QString::fromStdWString(description) });
-    tuples.push_back({ "text_annot", QString::fromStdWString(text_annot) });
-    tuples.push_back({ "type", QChar(type) });
+    tuples.push_back({ "desc", description });
+    tuples.push_back({ "text_annot", text_annot });
+    tuples.push_back({ "type", type });
 }
 
-void Highlight::from_json(const QJsonObject& json_object)
+void Highlight::from_json(const JsonObject& json_object)
 {
-    selection_begin.x = json_object["selection_begin_x"].toDouble();
-    selection_begin.y = json_object["selection_begin_y"].toDouble();
-    selection_end.x = json_object["selection_end_x"].toDouble();
-    selection_end.y = json_object["selection_end_y"].toDouble();
-    description = json_object["description"].toString().toStdWString();
-    type = static_cast<char>(json_object["type"].toInt());
+    selection_begin.x = json_object.at("selection_begin_x").toDouble();
+    selection_begin.y = json_object.at("selection_begin_y").toDouble();
+    selection_end.x = json_object.at("selection_end_x").toDouble();
+    selection_end.y = json_object.at("selection_end_y").toDouble();
+    description = utf8_decode(json_object.at("description").toString());
+    type = static_cast<char>(json_object.at("type").toInt());
 
     load_metadata_from_json(json_object);
 }
 
-QJsonObject Portal::to_json(std::string doc_checksum) const
+JsonObject Portal::to_json(std::string doc_checksum) const
 {
-    QJsonObject res;
+    JsonObject res;
     res["src_offset_y"] = src_offset_y;
-    res["dst_checksum"] = QString::fromStdString(dst.document_checksum);
+    res["dst_checksum"] = dst.document_checksum;
     res["dst_offset_x"] = dst.book_state.offset_x;
     res["dst_offset_y"] = dst.book_state.offset_y;
     res["dst_zoom_level"] = dst.book_state.zoom_level;
@@ -235,25 +253,24 @@ QJsonObject Portal::to_json(std::string doc_checksum) const
     return res;
 }
 
-void Portal::from_json(const QJsonObject& json_object)
+void Portal::from_json(const JsonObject& json_object)
 {
-    src_offset_y = json_object["src_offset_y"].toDouble();
-    dst.document_checksum = json_object["dst_checksum"].toString().toStdString();
-    dst.book_state.offset_x = json_object["dst_offset_x"].toDouble();
-    dst.book_state.offset_y = json_object["dst_offset_y"].toDouble();
-    dst.book_state.zoom_level = json_object["dst_zoom_level"].toDouble();
+    src_offset_y = json_object.at("src_offset_y").toDouble();
+    dst.document_checksum = json_object.at("dst_checksum").toString();
+    dst.book_state.offset_x = json_object.at("dst_offset_x").toDouble();
+    dst.book_state.offset_y = json_object.at("dst_offset_y").toDouble();
+    dst.book_state.zoom_level = json_object.at("dst_zoom_level").toDouble();
 
     if (json_object.contains("src_offset_x")) {
-
-        src_offset_x = json_object["src_offset_x"].toDouble();
+        src_offset_x = json_object.at("src_offset_x").toDouble();
     }
 
     load_metadata_from_json(json_object);
 }
 
-void Portal::add_to_tuples(std::vector<std::pair<std::string, QVariant>>& tuples) {
+void Portal::add_to_tuples(std::vector<std::pair<std::string, DbValue>>& tuples) {
     tuples.push_back({ "src_offset_y", src_offset_y });
-    tuples.push_back({ "dst_document", QString::fromStdString(dst.document_checksum) });
+    tuples.push_back({ "dst_document", dst.document_checksum });
     tuples.push_back({ "dst_offset_x", dst.book_state.offset_x });
     tuples.push_back({ "dst_offset_y", dst.book_state.offset_y });
     tuples.push_back({ "dst_zoom_level", dst.book_state.zoom_level });

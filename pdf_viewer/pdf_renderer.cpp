@@ -1,6 +1,11 @@
 #include "pdf_renderer.h"
 #include "utils.h"
-#include <qdatetime.h>
+#include <chrono>
+
+static inline uint64_t current_msecs_since_epoch() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
 
 extern bool LINEAR_TEXTURE_FILTERING;
 extern int NUM_V_SLICES;
@@ -25,18 +30,21 @@ thread_contexts(num_threads),
 should_quit_pointer(should_quit_pointer),
 num_threads(num_threads)
 {
-
-    // this interval must be less than cache invalidation time
-    garbage_collect_timer.setInterval(1000);
-    garbage_collect_timer.start();
+    last_gc_time = current_msecs_since_epoch();
 
     for (int i = 0; i < num_threads; i++) {
         thread_busy_status.push_back(false);
     }
-    QObject::connect(&garbage_collect_timer, &QTimer::timeout, [&]() {
-        delete_old_pages();
-        });
 }
+
+void PdfRenderer::check_garbage_collect() {
+    uint64_t now = current_msecs_since_epoch();
+    if (now - last_gc_time >= 1000) {
+        last_gc_time = now;
+        delete_old_pages();
+    }
+}
+
 
 fz_context* PdfRenderer::init_context() {
     return fz_clone_context(context_to_clone);
@@ -155,7 +163,7 @@ GLuint PdfRenderer::find_rendered_page(std::wstring path, int page, bool should_
             if (cached_resp.pending) continue;
 
             if ((cached_resp.request == req) && (cached_resp.invalid == false)) {
-                cached_resp.last_access_time = QDateTime::currentMSecsSinceEpoch();
+                cached_resp.last_access_time = current_msecs_since_epoch();
 
                 if (page_width) *page_width = cached_resp.width;
                 if (page_height) *page_height = cached_resp.height;
@@ -280,7 +288,7 @@ void PdfRenderer::delete_old_pages(bool force_all, bool invalidate_all) {
 
     cached_response_mutex.lock();
     std::vector<int> indices_to_delete;
-    unsigned int now = QDateTime::currentMSecsSinceEpoch();
+    unsigned int now = current_msecs_since_epoch();
     std::vector<int> cached_response_times;
 
     for (size_t i = 0; i < cached_responses.size(); i++) {
@@ -420,7 +428,7 @@ void PdfRenderer::run_search(int thread_index)
                 if (num_handled_pages % 16 == 0) {
                     *req.percent_done = (float)num_handled_pages / num_pages;
                     //*invalidate_pointer = true;
-                    emit search_advance();
+                    if (on_search_advance) on_search_advance();
                 }
 
                 fz_drop_stext_page(mupdf_context, stext_page);
@@ -438,7 +446,7 @@ void PdfRenderer::run_search(int thread_index)
             //if (on_search_invalidate) {
             //	on_search_invalidate();
             //}
-            emit search_advance();
+            if (on_search_advance) on_search_advance();
             req.search_results_mutex->unlock();
         }
         else {
@@ -553,7 +561,7 @@ void PdfRenderer::run(int thread_index) {
             RenderResponse resp;
             resp.thread = thread_index;
             resp.request = req;
-            resp.last_access_time = QDateTime::currentMSecsSinceEpoch();
+            resp.last_access_time = current_msecs_since_epoch();
             resp.texture = 0;
             resp.invalid = false;
             resp.pending = true;
@@ -626,7 +634,7 @@ void PdfRenderer::run(int thread_index) {
                 cached_response_mutex.lock();
                 int index = get_pending_response_index_with_thread_index(req, thread_index);
                 if (index >= 0) {
-                    cached_responses[index].last_access_time = QDateTime::currentMSecsSinceEpoch();
+                    cached_responses[index].last_access_time = current_msecs_since_epoch();
                     cached_responses[index].pixmap = rendered_pixmap;
                     cached_responses[index].width = rendered_pixmap->w;
                     cached_responses[index].height = rendered_pixmap->h;
@@ -635,7 +643,7 @@ void PdfRenderer::run(int thread_index) {
 
                 cached_response_mutex.unlock();
 
-                emit render_advance();
+                if (on_render_advance) on_render_advance();
 
             }
             fz_catch(mupdf_context) {
