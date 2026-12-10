@@ -17,6 +17,7 @@
 #include <mutex>
 #include <thread>
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <sys/inotify.h>
 #include <SDL2/SDL.h>
@@ -27,7 +28,11 @@
 #include "RunGuard.h"
 
 struct RawPixmap;
+struct QPainterBackend;
 bool save_raw_pixmap_to_png(const RawPixmap& pm, const std::string& path);
+void draw_raw_pixmap_via_backend(QPainterBackend* backend, const RawPixmap& pm,
+                                 float x, float y, float w, float h, float alpha,
+                                 int vw, int vh);
 
 #ifndef SIOYEK_QT6
 #define SIOYEK_QT6 1
@@ -2204,37 +2209,125 @@ inline QCommandLineParser* get_command_line_parser() {
     return parser;
 }
 
+struct QNetworkAccessManager;
+struct QNetworkReply;
+struct QNetworkRequest;
+void sioyek_http_start_async(QNetworkAccessManager* mgr, QNetworkReply* reply,
+                             const std::string& method, const QNetworkRequest& req,
+                             const std::string& body);
+
 struct QNetworkReply : public QObject {
-    static inline void* readyRead = nullptr;
-    static inline void* finished = nullptr;
-    QByteArray readAll() { return QByteArray(); }
-    void setProperty(const char*, const char*) {}
-    void setProperty(const char*, const GenericValue&) {}
-    void setProperty(const char*, const QString&) {}
-    bool isRunning() const { return false; }
-    GenericValue property(const char*) const { return GenericValue(); }
-    QUrl url() const { return QUrl(); }
-    GenericValue header(int) const { return GenericValue(); }
+    std::function<void()> readyRead;
+    std::function<void()> finished;
+    QUrl req_url;
+    QByteArray response_data;
+    std::string content_type_hdr;
+    long http_status = 0;
+    bool running = true;
+    std::map<std::string, GenericValue> props;
+
+    QByteArray readAll() { return response_data; }
+    void setProperty(const char* k, const char* v) { if (k) props[k] = GenericValue(v ? std::string(v) : std::string()); }
+    void setProperty(const char* k, const GenericValue& v) { if (k) props[k] = v; }
+    void setProperty(const char* k, const QString& v) { if (k) props[k] = GenericValue(v); }
+    bool isRunning() const { return running; }
+    GenericValue property(const char* k) const {
+        if (!k) return GenericValue();
+        auto it = props.find(k);
+        return (it != props.end()) ? it->second : GenericValue();
+    }
+    QUrl url() const { return req_url; }
+    GenericValue header(int h) const {
+        if (h == 1 && !content_type_hdr.empty()) {
+            return GenericValue(content_type_hdr);
+        }
+        return GenericValue();
+    }
 };
 
 struct QNetworkRequest {
     enum KnownHeaders { ContentTypeHeader = 1, ContentLengthHeader = 2 };
-    void setRawHeader(const std::string&, const std::string&) {}
-    void setRawHeader(const char*, const char*) {}
-    void setRawHeader(const QByteArray&, const QByteArray&) {}
-    void setUrl(const QUrl&) {}
+    QUrl req_url;
+    std::vector<std::pair<std::string, std::string>> raw_headers;
+    void setRawHeader(const std::string& k, const std::string& v) { raw_headers.emplace_back(k, v); }
+    void setRawHeader(const char* k, const char* v) { if (k && v) raw_headers.emplace_back(k, v); }
+    void setRawHeader(const QByteArray& k, const QByteArray& v) { raw_headers.emplace_back(k.toStdString(), v.toStdString()); }
+    void setUrl(const QUrl& u) { req_url = u; }
 };
 
 struct QNetworkAccessManager {
-    static inline void* finished = nullptr;
+    struct CompletedItem {
+        QNetworkAccessManager* mgr = nullptr;
+        QNetworkReply* reply = nullptr;
+        std::string body;
+        std::string content_type;
+        long http_code = 0;
+    };
+
+    std::function<void(QNetworkReply*)> finished;
+    std::vector<QNetworkReply*> active_replies;
+
+    static inline std::mutex& completed_mutex() {
+        static std::mutex m;
+        return m;
+    }
+    static inline std::vector<CompletedItem>& completed_queue() {
+        static std::vector<CompletedItem> q;
+        return q;
+    }
+    static void enqueue_completed(QNetworkAccessManager* mgr, QNetworkReply* reply,
+                                  std::string body, std::string content_type, long http_code) {
+        {
+            std::lock_guard<std::mutex> lock(completed_mutex());
+            completed_queue().push_back({ mgr, reply, std::move(body), std::move(content_type), http_code });
+        }
+        SDL_Event ev{};
+        ev.type = SDL_USEREVENT;
+        SDL_PushEvent(&ev);
+    }
+    static void poll_all() {
+        std::vector<CompletedItem> batch;
+        {
+            std::lock_guard<std::mutex> lock(completed_mutex());
+            batch.swap(completed_queue());
+        }
+        for (auto& item : batch) {
+            if (!item.reply) continue;
+            item.reply->response_data = QByteArray(item.body);
+            item.reply->content_type_hdr = item.content_type;
+            item.reply->http_status = item.http_code;
+            item.reply->running = false;
+            if (item.mgr) {
+                auto& act = item.mgr->active_replies;
+                act.erase(std::remove(act.begin(), act.end(), item.reply), act.end());
+            }
+            if (item.reply->readyRead) item.reply->readyRead();
+            if (item.reply->finished) item.reply->finished();
+            if (item.mgr && item.mgr->finished) item.mgr->finished(item.reply);
+        }
+    }
+
     template<typename T>
-    std::vector<T> findChildren() const { return {}; }
-    QNetworkReply* head(const QNetworkRequest&) { return new QNetworkReply(); }
-    QNetworkReply* get(const QNetworkRequest&, const std::string& = "") { return new QNetworkReply(); }
-    QNetworkReply* get(const QNetworkRequest&, const QString&) { return new QNetworkReply(); }
-    QNetworkReply* post(const QNetworkRequest&, const std::string& = "") { return new QNetworkReply(); }
-    QNetworkReply* post(const QNetworkRequest&, const QString&) { return new QNetworkReply(); }
-    QNetworkReply* post(const QNetworkRequest&, const QByteArray&) { return new QNetworkReply(); }
+    std::vector<T> findChildren() const {
+        if constexpr (std::is_same_v<T, QNetworkReply*>) {
+            return active_replies;
+        }
+        return {};
+    }
+    QNetworkReply* start_request(const std::string& method, const QNetworkRequest& req, const std::string& body) {
+        auto* reply = new QNetworkReply();
+        reply->req_url = req.req_url;
+        reply->running = true;
+        active_replies.push_back(reply);
+        sioyek_http_start_async(this, reply, method, req, body);
+        return reply;
+    }
+    QNetworkReply* head(const QNetworkRequest& req) { return start_request("HEAD", req, ""); }
+    QNetworkReply* get(const QNetworkRequest& req, const std::string& body = "") { return start_request("GET", req, body); }
+    QNetworkReply* get(const QNetworkRequest& req, const QString& body) { return start_request("GET", req, body.toStdString()); }
+    QNetworkReply* post(const QNetworkRequest& req, const std::string& body = "") { return start_request("POST", req, body); }
+    QNetworkReply* post(const QNetworkRequest& req, const QString& body) { return start_request("POST", req, body.toStdString()); }
+    QNetworkReply* post(const QNetworkRequest& req, const QByteArray& body) { return start_request("POST", req, body.toStdString()); }
 };
 
 class QMouseEvent {
@@ -2475,21 +2568,43 @@ public:
         for (auto& s : argv_store) argv.push_back(s.data());
         argv.push_back(nullptr);
 
-        // Double-fork so detached child is reaped by init (no zombies)
+        // Double-fork + O_CLOEXEC error pipe so detached child is reaped (no zombies)
+        // AND execvp() failures are accurately reported back as false.
+        int err_pipe[2] = { -1, -1 };
+        if (::pipe2(err_pipe, O_CLOEXEC) != 0) return false;
+
         pid_t pid = ::fork();
-        if (pid < 0) return false;
+        if (pid < 0) {
+            ::close(err_pipe[0]);
+            ::close(err_pipe[1]);
+            return false;
+        }
         if (pid == 0) {
+            ::close(err_pipe[0]);
             ::setsid();
             pid_t grand = ::fork();
             if (grand == 0) {
                 ::execvp(prog.c_str(), argv.data());
+                int err = errno;
+                ssize_t w = ::write(err_pipe[1], &err, sizeof(err));
+                (void)w;
                 ::_exit(127);
             }
+            if (grand < 0) {
+                int err = errno;
+                ssize_t w = ::write(err_pipe[1], &err, sizeof(err));
+                (void)w;
+            }
+            ::close(err_pipe[1]);
             ::_exit(0);
         }
+        ::close(err_pipe[1]);
         int status = 0;
         ::waitpid(pid, &status, 0);
-        return true;
+        int child_err = 0;
+        ssize_t n = ::read(err_pipe[0], &child_err, sizeof(child_err));
+        ::close(err_pipe[0]);
+        return n == 0;
     }
 };
 
@@ -2558,6 +2673,9 @@ struct QPainterBackend {
                            int viewport_w, int viewport_h) = 0;
     virtual void draw_text(const std::wstring& text, float x, float y,
                            float r, float g, float b, float a,
+                           int viewport_w, int viewport_h) = 0;
+    virtual void draw_rgba(const uint8_t* rgba, int img_w, int img_h,
+                           float x, float y, float w, float h, float alpha,
                            int viewport_w, int viewport_h) = 0;
     virtual float measure_text(const std::wstring& text) = 0;
     virtual int font_height() const = 0;
@@ -2786,9 +2904,27 @@ public:
     void drawText(int x, int y, int w, int h, int flags, const QString& text, QRect* boundingRect = nullptr) {
         drawText(QRect(x, y, w, h), flags, text, boundingRect);
     }
-    void drawPixmap(int, int, const RawPixmap&) {}
-    void drawPixmap(const QRect&, const RawPixmap&) {}
-    void drawImage(int, int, const QImage&) {}
+    void drawPixmap(int x, int y, const RawPixmap& pm) {
+        if (!active_backend || in_native) return;
+        float s = active_dpi_scale;
+        draw_raw_pixmap_via_backend(active_backend, pm, x * s, y * s,
+                                    static_cast<float>(vp_w()), static_cast<float>(vp_h()),
+                                    st.opacity, vp_w(), vp_h());
+    }
+    void drawPixmap(const QRect& r, const RawPixmap& pm) {
+        if (!active_backend || in_native || r.width() <= 0 || r.height() <= 0) return;
+        float s = active_dpi_scale;
+        draw_raw_pixmap_via_backend(active_backend, pm,
+                                    r.x() * s, r.y() * s, r.width() * s, r.height() * s,
+                                    st.opacity, vp_w(), vp_h());
+    }
+    void drawImage(int x, int y, const QImage& img) {
+        if (!active_backend || in_native || img.isNull()) return;
+        float s = active_dpi_scale;
+        active_backend->draw_rgba(img.bits(), img.width(), img.height(),
+                                  x * s, y * s, img.width() * s, img.height() * s,
+                                  st.opacity, vp_w(), vp_h());
+    }
 };
 
 struct QFontMetrics {

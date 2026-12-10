@@ -453,3 +453,13 @@ bool save_rgba_png(const std::string& path, int width, int height, const uint8_t
 bool save_raw_pixmap_to_png(const RawPixmap& pm, const std::string& path) {
     return pm.save(path);
 }
+
+void draw_raw_pixmap_via_backend(QPainterBackend* backend, const RawPixmap& pm,
+                                 float x, float y, float w, float h, float alpha,
+                                 int vw, int vh) {
+    if (!backend || pm.w <= 0 || pm.h <= 0 ||
+        pm.samples.size() < static_cast<size_t>(pm.w) * static_cast<size_t>(pm.h) * 4) {
+        return;
+    }
+    backend->draw_rgba(pm.samples.data(), pm.w, pm.h, x, y, w, h, alpha, vw, vh);
+}

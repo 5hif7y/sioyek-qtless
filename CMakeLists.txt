@@ -13,6 +13,8 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL2 REQUIRED sdl2)
 pkg_check_modules(EPOXY REQUIRED epoxy)
 pkg_check_modules(FREETYPE REQUIRED freetype2)
+pkg_check_modules(FONTCONFIG REQUIRED fontconfig)
+pkg_check_modules(CURL REQUIRED libcurl)
 pkg_check_modules(SQLITE3 REQUIRED sqlite3)
 pkg_check_modules(MUPDF REQUIRED mupdf)
 
@@ -31,6 +33,7 @@ add_executable(sioyek
     pdf_viewer/database.cpp
     pdf_viewer/document.cpp
     pdf_viewer/document_view.cpp
+    pdf_viewer/http_client.cpp
     pdf_viewer/input.cpp
     pdf_viewer/main.cpp
     pdf_viewer/main_widget.cpp
@@ -57,6 +60,8 @@ target_include_directories(sioyek PRIVATE
     ${SDL2_INCLUDE_DIRS}
     ${EPOXY_INCLUDE_DIRS}
     ${FREETYPE_INCLUDE_DIRS}
+    ${FONTCONFIG_INCLUDE_DIRS}
+    ${CURL_INCLUDE_DIRS}
     ${SQLITE3_INCLUDE_DIRS}
     ${MUPDF_INCLUDE_DIRS}
 )
@@ -89,6 +94,8 @@ target_link_libraries(sioyek PRIVATE
     ${SDL2_LIBRARIES}
     ${EPOXY_LIBRARIES}
     ${FREETYPE_LIBRARIES}
+    ${FONTCONFIG_LIBRARIES}
+    ${CURL_LIBRARIES}
     ${SQLITE3_LIBRARIES}
     ${MUPDF_LIBRARIES}
     Threads::Threads
@@ -99,6 +106,8 @@ target_link_directories(sioyek PRIVATE
     ${SDL2_LIBRARY_DIRS}
     ${EPOXY_LIBRARY_DIRS}
     ${FREETYPE_LIBRARY_DIRS}
+    ${FONTCONFIG_LIBRARY_DIRS}
+    ${CURL_LIBRARY_DIRS}
     ${SQLITE3_LIBRARY_DIRS}
     ${MUPDF_LIBRARY_DIRS}
 )

@@ -46,9 +46,15 @@ public:
                    float r, float g, float b, float a,
                    int viewport_width, int viewport_height);
 
+    void draw_rgba(const uint8_t* rgba, int img_w, int img_h,
+                   float x, float y, float w, float h, float alpha,
+                   int viewport_width, int viewport_height);
+
 private:
     FT_Library ft_library = nullptr;
     FT_Face ft_face = nullptr;
+    std::vector<FT_Face> fallback_faces;
+    std::vector<std::string> fallback_paths;
     int current_font_size = 14;
     int font_height = 16;
     int font_ascent = 12;
@@ -57,6 +63,7 @@ private:
     // OpenGL objects
     GLuint text_program = 0;
     GLuint rect_program = 0;
+    GLuint rgba_program = 0;
     GLuint vao = 0;
     GLuint vbo = 0;
 
@@ -70,6 +77,8 @@ private:
 
     std::unordered_map<uint32_t, GlyphInfo> glyph_cache;
 
+    FT_Face resolve_face_for_char(uint32_t char_code);
+    void reset_atlas();
     const GlyphInfo* get_glyph(uint32_t char_code);
     void setup_shaders();
 };

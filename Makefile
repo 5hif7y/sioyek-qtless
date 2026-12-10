@@ -12,13 +12,13 @@ CXXFLAGS ?= -std=c++20 -O0 -g -DSIOYEK_QT6 -DLINUX_STANDARD_PATHS -MMD -MP
 CFLAGS ?= -O2 -MMD -MP
 
 INCLUDES = -I. -Ipdf_viewer -Ipdf_viewer/synctex -Ifzf \
-           $(shell pkg-config --cflags sdl2 epoxy freetype2 mupdf sqlite3)
+           $(shell pkg-config --cflags sdl2 epoxy freetype2 fontconfig libcurl mupdf sqlite3)
 
 # libmupdf del sistema, enlazada dinamicamente. Sus propias entradas DT_NEEDED
 # ya arrastran sus dependencias de terceros, asi que no hace falta pedir sus
 # Libs.private (pkg-config --libs --static): solo anadia dependencias directas
 # espurias (mujs, gumbo, openjp2, jbig2dec, jpeg, bz2, png, brotli...) al binario.
-LIBS = -lSDL2 -lepoxy -lfreetype -lsqlite3 -lmupdf \
+LIBS = -lSDL2 -lepoxy -lfreetype -lfontconfig -lcurl -lsqlite3 -lmupdf \
        -lpthread -lz -lm
 
 CPP_SRCS = \
@@ -29,6 +29,7 @@ CPP_SRCS = \
 	pdf_viewer/input.cpp \
 	pdf_viewer/document.cpp \
 	pdf_viewer/document_view.cpp \
+	pdf_viewer/http_client.cpp \
 	pdf_viewer/pdf_renderer.cpp \
 	pdf_viewer/text_renderer.cpp \
 	pdf_viewer/config.cpp \
