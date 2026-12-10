@@ -1210,6 +1210,13 @@ public:
         }
         return 1;
     }
+    template<typename Sender, typename Slot>
+    static int connect(Sender* sender, std::function<void()> Sender::* member, Slot&& slot) {
+        if (sender) {
+            sender->*member = [s = std::forward<Slot>(slot)]() mutable { s(); };
+        }
+        return 1;
+    }
     template<typename Sender, typename Arg, typename Slot>
     static int connect(Sender* sender, std::function<void(Arg)> Sender::* member, Slot&& slot) {
         if (sender) {

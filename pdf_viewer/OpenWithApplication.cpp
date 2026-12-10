@@ -755,10 +755,14 @@ int OpenWithApplication::exec() {
                 h->last_window_title = cur_title;
             }
 
-            if (mw->is_render_invalidated.load() ||
+            if (mw->async_render_invalidated.exchange(false, std::memory_order_acquire)) {
+                mw->invalidate_render();
+            }
+
+            if (mw->is_render_invalidated ||
                 mw->needs_repaint ||
                 (gl_widget && gl_widget->needs_repaint)) {
-                if (mw->is_render_invalidated.load()) {
+                if (mw->is_render_invalidated) {
                     mw->validate_render();
                 }
                 mw->needs_repaint = false;
