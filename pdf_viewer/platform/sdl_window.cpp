@@ -8,11 +8,11 @@ SdlWindow::~SdlWindow() {
     destroy();
 }
 
-bool SdlWindow::init(const std::string& title, int w, int h) {
+bool SdlWindow::init(const std::string& title, int w, int h, bool share_context) {
     width = w;
     height = h;
 
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0) {
+    if ((SDL_WasInit(SDL_INIT_VIDEO) == 0) && SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0) {
         std::cerr << "SdlWindow: Failed to initialize SDL: " << SDL_GetError() << "\n";
         return false;
     }
@@ -26,6 +26,7 @@ bool SdlWindow::init(const std::string& title, int w, int h) {
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 4);
+    SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, share_context ? 1 : 0);
 
     Uint32 window_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_SHOWN;
     window = SDL_CreateWindow(
@@ -66,7 +67,6 @@ void SdlWindow::destroy() {
         SDL_DestroyWindow(window);
         window = nullptr;
     }
-    SDL_Quit();
 }
 
 void SdlWindow::update_size() {

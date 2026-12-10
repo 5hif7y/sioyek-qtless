@@ -9,11 +9,12 @@ public:
     SdlWindow();
     ~SdlWindow();
 
-    bool init(const std::string& title, int width = 1024, int height = 768);
+    bool init(const std::string& title, int width = 1024, int height = 768, bool share_context = false);
     void destroy();
 
     SDL_Window* get_sdl_window() const { return window; }
     SDL_GLContext get_gl_context() const { return gl_context; }
+    Uint32 get_window_id() const { return window ? SDL_GetWindowID(window) : 0; }
 
     int get_width() const { return width; }
     int get_height() const { return height; }
