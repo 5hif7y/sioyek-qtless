@@ -226,3 +226,23 @@ Nótese que **5 de los 6 primeros puntos son `compat.h`**: el shim resolvió la 
 - §3 y §4: resultados de la sesión de verificación de la Fase 5.
 
 Las líneas citadas corresponden al estado del árbol en la fecha del documento y pueden desplazarse si el fichero cambia.
+
+---
+
+## 7. Actualización de auditoría y correcciones verificadas (10 de diciembre de 2026)
+
+Una segunda auditoría de flujo vivo (`OpenWithApplication.cpp` ↔ `compat.h` ↔ `main_widget.cpp`) encontró **4 causas raíz adicionales** que explicaban los fallos interactivos observados en §3 y el reporte original de refresco de ventana, y las corrigió en commits atómicos verificados con sondas C++20 aisladas + compilación completa `cmake --build build -j1` (0 errores, 0 librerías Qt, enlazado contra `libmupdf.so.28.5`):
+
+| Problema | Causa raíz verificada | Estado tras fixes (10-dic-2026) |
+| :--- | :--- | :--- |
+| **Atajos de teclado tragados (§3)** | `QWidget::hide()` era no-op e `isVisible()` devolvía `true` siempre; `OpenWithApplication` creía que `text_command_line_edit_container` estaba abierto y tragaba toda tecla imprimible. Además `hasFocus()` era siempre `false` (mataba scroll suave) y `update()` no marcaba repintado tras `validate_render()`. | ✅ **Resuelto** (`e2f3419e`): estado real `visible`, `focused` (con `SDL_WINDOWEVENT_FOCUS_*`) y `needs_repaint` en `QWidget` + repintado en el loop SDL. |
+| **`QTimer::timeout` inerte (§1.1) y refresco asíncrono** | `QTimer::timeout` era `void*` y perdía resolución de sobrecargas frente al fallback genérico. `invalidate_render()` desde el hilo de MuPDF tampoco despertaba a `SDL_WaitEventTimeout`. | ✅ **Resuelto** (`ff804744`): señal tipada `QTimer::TimeoutSignal` + `connect` templado para lambdas y métodos + `SDL_PushEvent(SDL_USEREVENT)` en `invalidate_render()`. |
+| **Rueda del ratón y modificadores (§3)** | `QPointingDevice::pointerType()` devolvía `PointerType::Finger` (touchpad) y `QGuiApplication::queryKeyboardModifiers()` devolvía siempre `0`; `QMouseEvent` no recibía botones ni modificadores. | ✅ **Resuelto** (`5fec2036`): `PointerType::Generic`, `SDL_GetModState()` real y propagación de botones/modificadores a `QMouseEvent` y `QWheelEvent`. |
+| **`QString::arg()` (§1.2) y `deleteLater()` UAF (§2.15)** | `arg()` devolvía `*this` sin sustituir `%1..%n` (corrompía `auto.config` e inverse search); `deleteLater()` hacía `delete this` inmediato. | ✅ **Resuelto** (`0188f872`): sustitución `%1..%99` encadenada y variádica + colas diferidas deduplicadas (`process_deferred_deletes()`) drenadas al final de cada tick SDL. |
+| **IPC `RunGuard` muerto y título de ventana (§2.16)** | `RunGuard::poll_events()` no se invocaba desde ningún sitio y `setWindowTitle()` no llamaba a `SdlWindow::set_title()`. | ✅ **Resuelto** (`79575c2e`): `RunGuard*` inyectado desde `main.cpp`, bombeado en `OpenWithApplication::exec()`, y propagación reactiva del título de ventana. |
+| **Barra de estado y entrada de comandos (§1.7)** | `StatusBar` y `TextRenderer` eran código muerto; además `TextRenderer::get_glyph()` desvinculaba `GL_TEXTURE_2D` a mitad de `draw_text()` y solo buscaba fuentes que no existían en Arch actual. | ✅ **Resuelto** (`29ba2588`): preservación de estado GL en `get_glyph()`, descubrimiento de fuentes (`Adwaita`, `Noto`, fallback `/usr/share/fonts`), y renderizado real de barra de estado inferior + barra de comandos superior en cada frame. |
+
+### Qué sigue pendiente tras estos fixes
+- **`QPainter` vacío (§1.3):** overlays de `paintGL()` (etiquetas de enlaces, hints, rectángulos de bookmarks).
+- **`QFileDialog` (§1.5), `QProcess::startDetached` (§1.4), `QFileSystemWatcher` (§2.4), `QClipboard::setPixmap` (§1.6), `RawPixmap::copy/save` (§1.8).**
+- **Modelos de ítems / selectores (§2.7)** y **prueba interactiva en sesión gráfica real** con el nuevo binario.
