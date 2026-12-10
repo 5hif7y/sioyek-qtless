@@ -1,5 +1,6 @@
 #include "text_renderer.h"
 #include "utf8.h"
+#include <filesystem>
 #include <iostream>
 #include <vector>
 #include <cmath>
@@ -130,9 +131,13 @@ bool TextRenderer::init(const std::string& font_path, int font_size) {
     std::vector<std::string> candidate_paths = {
         font_path,
         "pdf_viewer/fonts/monaco.ttf",
+        "/usr/share/fonts/Adwaita/AdwaitaMono-Regular.ttf",
+        "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
-        "/usr/share/fonts/noto/NotoSans-Regular.ttf"
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"
     };
 
     bool face_loaded = false;
@@ -141,6 +146,24 @@ bool TextRenderer::init(const std::string& font_path, int font_size) {
         if (FT_New_Face(ft_library, path.c_str(), 0, &ft_face) == 0) {
             face_loaded = true;
             break;
+        }
+    }
+
+    if (!face_loaded) {
+        std::error_code ec;
+        if (std::filesystem::exists("/usr/share/fonts", ec)) {
+            for (const auto& entry : std::filesystem::recursive_directory_iterator(
+                     "/usr/share/fonts", std::filesystem::directory_options::skip_permission_denied, ec)) {
+                if (ec) break;
+                if (!entry.is_regular_file(ec)) continue;
+                auto ext = entry.path().extension().string();
+                if (ext == ".ttf" || ext == ".otf" || ext == ".ttc") {
+                    if (FT_New_Face(ft_library, entry.path().c_str(), 0, &ft_face) == 0) {
+                        face_loaded = true;
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -200,13 +223,18 @@ const GlyphInfo* TextRenderer::get_glyph(uint32_t char_code) {
         return nullptr;
     }
 
-    // Upload glyph bitmap to atlas
+    // Upload glyph bitmap to atlas without disturbing caller's texture binding or unpack alignment
     if (gw > 0 && gh > 0) {
+        GLint prev_tex = 0;
+        GLint prev_align = 4;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+        glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_align);
         glBindTexture(GL_TEXTURE_2D, atlas_texture);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glTexSubImage2D(GL_TEXTURE_2D, 0, atlas_offset_x, atlas_offset_y,
                        gw, gh, GL_RED, GL_UNSIGNED_BYTE, slot->bitmap.buffer);
-        glBindTexture(GL_TEXTURE_2D, 0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, prev_align);
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex));
     }
 
     GlyphInfo info;

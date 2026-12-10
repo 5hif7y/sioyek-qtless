@@ -3,6 +3,8 @@
 #include "main_widget.h"
 #include "pdf_view_opengl_widget.h"
 #include "platform/sdl_window.h"
+#include "status_bar.h"
+#include "text_renderer.h"
 #include "config.h"
 #include <iostream>
 #include <SDL2/SDL.h>
@@ -10,6 +12,10 @@
 extern std::vector<MainWidget*> windows;
 extern int MAIN_WINDOW_SIZE[2];
 extern int SINGLE_MAIN_WINDOW_SIZE[2];
+extern int FONT_SIZE;
+extern int STATUS_BAR_FONT_SIZE;
+extern float STATUS_BAR_COLOR[3];
+extern float STATUS_BAR_TEXT_COLOR[3];
 
 int OpenWithApplication::exec() {
     if (windows.empty() || windows[0] == nullptr) {
@@ -46,14 +52,68 @@ int OpenWithApplication::exec() {
         gl_widget->resize_gl(sdl_win.get_drawable_width(), sdl_win.get_drawable_height());
     }
 
+    // Initialize native FreeType2 text renderer and bipartite status bar
+    TextRenderer text_renderer;
+    int bar_font_size = (STATUS_BAR_FONT_SIZE > 0) ? STATUS_BAR_FONT_SIZE
+                        : ((FONT_SIZE > 0) ? FONT_SIZE : 16);
+    bool text_ready = text_renderer.init("", bar_font_size);
+    StatusBar status_bar;
+    status_bar.set_colors(STATUS_BAR_COLOR[0], STATUS_BAR_COLOR[1], STATUS_BAR_COLOR[2], 0.95f,
+                          STATUS_BAR_TEXT_COLOR[0], STATUS_BAR_TEXT_COLOR[1], STATUS_BAR_TEXT_COLOR[2], 1.0f);
+
+    auto render_frame = [&]() {
+        if (!gl_widget) return;
+        gl_widget->paint_gl();
+
+        if (text_ready) {
+            int dw = sdl_win.get_drawable_width();
+            int dh = sdl_win.get_drawable_height();
+            glViewport(0, 0, dw, dh);
+
+            // Render bottom bipartite status bar
+            bool show_bar = !main_widget->status_label || main_widget->status_label->isVisible();
+            status_bar.set_visible(show_bar);
+            if (show_bar) {
+                if (main_widget->status_label_left) {
+                    status_bar.set_left_text(main_widget->status_label_left->text().toStdWString());
+                }
+                if (main_widget->status_label_right) {
+                    status_bar.set_right_text(main_widget->status_label_right->text().toStdWString());
+                }
+                status_bar.render(&text_renderer, dw, dh);
+            }
+
+            // Render top command input bar when active (e.g. ':', '/', 'f')
+            if (main_widget->text_command_line_edit_container &&
+                main_widget->text_command_line_edit_container->isVisible()) {
+                int cmd_h = text_renderer.get_font_height() + 12;
+                text_renderer.draw_rect(0.0f, 0.0f,
+                                        static_cast<float>(dw), static_cast<float>(cmd_h),
+                                        STATUS_BAR_COLOR[0], STATUS_BAR_COLOR[1], STATUS_BAR_COLOR[2], 0.95f,
+                                        dw, dh);
+                std::wstring prompt;
+                if (main_widget->text_command_line_edit_label) {
+                    prompt += main_widget->text_command_line_edit_label->text().toStdWString();
+                }
+                if (main_widget->text_command_line_edit) {
+                    prompt += main_widget->text_command_line_edit->text().toStdWString();
+                }
+                prompt += L"_";
+                float baseline_y = 6.0f + static_cast<float>(text_renderer.get_font_ascent());
+                text_renderer.draw_text(prompt, 10.0f, baseline_y,
+                                        STATUS_BAR_TEXT_COLOR[0], STATUS_BAR_TEXT_COLOR[1], STATUS_BAR_TEXT_COLOR[2], 1.0f,
+                                        dw, dh);
+            }
+        }
+
+        sdl_win.swap_buffers();
+    };
+
     main_widget->resize(win_w, win_h);
     QResizeEvent initial_resize_ev(win_w, win_h);
     main_widget->resizeEvent(&initial_resize_ev);
     main_widget->validate_render();
-    if (gl_widget) {
-        gl_widget->paint_gl();
-        sdl_win.swap_buffers();
-    }
+    render_frame();
 
     std::cout << "[Sioyek SDL2] Window ready, entering event loop. should_quit="
               << (main_widget->should_quit ? (*main_widget->should_quit) : -1) << "\n";
@@ -333,9 +393,8 @@ int OpenWithApplication::exec() {
             main_widget->needs_repaint = false;
             if (gl_widget) {
                 gl_widget->needs_repaint = false;
-                gl_widget->paint_gl();
-                sdl_win.swap_buffers();
             }
+            render_frame();
         }
         // Drain deferred deleteLater() queues safely after event/render processing
         QObject::process_deferred_deletes();
