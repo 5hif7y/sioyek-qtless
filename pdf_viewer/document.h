@@ -249,7 +249,8 @@ public:
     bool has_toc();
     const std::vector<std::wstring>& get_flat_toc_names();
     const std::vector<int>& get_flat_toc_pages();
-    QStandardItemModel* get_toc_model() { return nullptr; }
+    QStandardItemModel* cached_toc_model = nullptr;
+    QStandardItemModel* get_toc_model();
     bool open(bool* invalid_flag, bool force_load_dimensions = false, std::string password = "", bool temp = false);
     void reload(std::string password = "");
     int64_t get_last_edit_time();

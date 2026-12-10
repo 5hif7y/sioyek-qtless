@@ -123,6 +123,34 @@ TocNode* get_toc_node_from_indices(const std::vector<TocNode*>& roots, const std
     return get_toc_node_from_indices_helper(roots, indices, indices.size() - 1);
 }
 
+static QStandardItem* get_item_tree_from_toc_helper(const std::vector<TocNode*>& children, QStandardItem* parent, const std::vector<std::wstring>& page_labels) {
+    for (const auto* child : children) {
+        if (!child) continue;
+        QStandardItem* child_item = new QStandardItem(QString::fromStdWString(child->title));
+
+        QString page_string;
+        if (child->page >= 0 && static_cast<size_t>(child->page) < page_labels.size() && page_labels[child->page].size() > 0) {
+            page_string = QString::fromStdWString(page_labels[child->page]);
+        } else {
+            page_string = QString::number(child->page);
+        }
+
+        QStandardItem* page_item = new QStandardItem(QString("[ ") + page_string + QString(" ]"));
+        child_item->setData(child->page);
+        page_item->setTextAlignment(Qt::AlignVCenter | Qt::AlignRight);
+
+        get_item_tree_from_toc_helper(child->children, child_item, page_labels);
+        parent->appendRow(QList<QStandardItem*>() << child_item << page_item);
+    }
+    return parent;
+}
+
+QStandardItemModel* get_model_from_toc(const std::vector<TocNode*>& roots, const std::vector<std::wstring>& page_labels) {
+    QStandardItemModel* model = new QStandardItemModel();
+    get_item_tree_from_toc_helper(roots, model->invisibleRootItem(), page_labels);
+    return model;
+}
+
 
 int mod(int a, int b)
 {

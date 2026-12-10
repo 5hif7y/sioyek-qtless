@@ -9,6 +9,7 @@
 #include <optional>
 #include <deque>
 #include <mutex>
+#include <atomic>
 
 #include "compat.h"
 #ifndef Q_INVOKABLE
@@ -372,7 +373,7 @@ public:
     // note that this is different from the document being invalid (an example of document
     // being invalid could be a latex document that is changed since being loaded). This just means that
     // the current drawing of MainWidget is not correct (for example due to moving vertically)
-    bool is_render_invalidated = false;
+    std::atomic<bool> is_render_invalidated{false};
 
     // determines if the UI is invalid and needs to be updated
     // this can be the case for example when updating the search progress

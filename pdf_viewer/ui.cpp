@@ -1473,8 +1473,9 @@ BaseSelectorWidget::BaseSelectorWidget(QAbstractItemView* item_view, bool fuzzy,
 
     QTreeView* tree_view = dynamic_cast<QTreeView*>(abstract_item_view);
 
-    if (tree_view) {
+    if (tree_view && item_model) {
         int n_columns = item_model->columnCount();
+        (void)n_columns;
         tree_view->expandAll();
         tree_view->setHeaderHidden(true);
         tree_view->resizeColumnToContents(0);

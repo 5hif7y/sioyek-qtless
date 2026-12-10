@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <fstream>
 #include <filesystem>
+#include <mutex>
+#include <thread>
 #include <unistd.h>
 #include <sys/wait.h>
 #include <sys/inotify.h>
@@ -1237,13 +1239,61 @@ public:
 
 namespace QMetaObject {
     using Connection = int;
-    template<typename Obj, typename Func, typename... Args>
-    inline bool invokeMethod(Obj*, Func&&, Args&&...) {
+
+    inline std::mutex& queue_mutex() {
+        static std::mutex m;
+        return m;
+    }
+    inline std::vector<std::function<void()>>& pending_queue() {
+        static std::vector<std::function<void()>> q;
+        return q;
+    }
+    inline std::thread::id& main_thread_id() {
+        static std::thread::id id = std::this_thread::get_id();
+        return id;
+    }
+    inline void set_main_thread() {
+        main_thread_id() = std::this_thread::get_id();
+    }
+    inline void process_pending_invocations() {
+        std::vector<std::function<void()>> batch;
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex());
+            batch.swap(pending_queue());
+        }
+        for (auto& fn : batch) {
+            if (fn) fn();
+        }
+    }
+
+    template<typename Obj, typename Func>
+    inline bool invokeMethod(Obj*, Func&& func) {
+        if (std::this_thread::get_id() == main_thread_id()) {
+            func();
+            return true;
+        }
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex());
+            pending_queue().push_back([f = std::forward<Func>(func)]() mutable { f(); });
+        }
+        SDL_Event ev{};
+        ev.type = SDL_USEREVENT;
+        SDL_PushEvent(&ev);
         return true;
     }
+    template<typename Obj, typename Func, typename ConnType, typename... Rest>
+    inline bool invokeMethod(Obj* obj, Func&& func, ConnType, Rest&&...) {
+        if constexpr (std::is_invocable_v<Func>) {
+            return invokeMethod(obj, std::forward<Func>(func));
+        }
+        return false;
+    }
     template<typename Obj, typename... Args>
-    inline bool invokeMethod(Obj*, const char*, Args&&...) {
-        return true;
+    inline bool invokeMethod(Obj*, const char* method_name, Args&&...) {
+        if (method_name) {
+            std::cerr << "[compat] QMetaObject::invokeMethod by string name not supported: " << method_name << "\n";
+        }
+        return false;
     }
 }
 
@@ -3146,7 +3196,7 @@ public:
         if (role == 0) return GenericValue(txt);
         return has_custom_val ? val : GenericValue(txt);
     }
-    void setData(const GenericValue& v, int role = 0) {
+    void setData(const GenericValue& v, int role = 257) {
         if (role == 0) txt = v.toString();
         val = v;
         has_custom_val = true;

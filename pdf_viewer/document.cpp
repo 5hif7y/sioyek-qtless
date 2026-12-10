@@ -669,6 +669,17 @@ const std::vector<TocNode*>& Document::get_toc() {
     }
 }
 
+QStandardItemModel* Document::get_toc_model() {
+    if (!cached_toc_model) {
+        if (USE_PAGE_LABELS_IN_TABLE_OF_CONTENTS) {
+            cached_toc_model = get_model_from_toc(get_toc(), page_labels);
+        } else {
+            cached_toc_model = get_model_from_toc(get_toc(), {});
+        }
+    }
+    return cached_toc_model;
+}
+
 bool Document::has_toc() {
     return top_level_toc_nodes.size() > 0 || created_top_level_toc_nodes.size() > 0;
 }
@@ -974,6 +985,10 @@ unsigned int Document::get_milies_since_last_edit_time() {
 }
 
 Document::~Document() {
+    if (cached_toc_model) {
+        delete cached_toc_model;
+        cached_toc_model = nullptr;
+    }
     if (document_indexing_thread.has_value()) {
         stop_indexing();
         document_indexing_thread.value().join();

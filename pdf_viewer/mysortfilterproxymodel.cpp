@@ -9,9 +9,14 @@ bool MySortFilterProxyModel::filter_accepts_row_column(int row, int col, const Q
     ensure_scores();
     if (is_tree) {
         QModelIndex current_index = sourceModel()->index(row, col, source_parent);
-        return scores[index_map[current_index]];
+        auto it = index_map.find(current_index);
+        if (it == index_map.end() || it->second < 0 || static_cast<size_t>(it->second) >= scores.size()) {
+            return false;
+        }
+        return scores[it->second] > 0;
     }
     else {
+        if (row < 0 || static_cast<size_t>(row) >= scores.size()) return false;
         return scores[row] > 50;
     }
 }
@@ -63,8 +68,11 @@ bool MySortFilterProxyModel::lessThan(const QModelIndex& left,
     const QModelIndex& right) const
 {
     if (is_fuzzy) {
-        int left_score = scores[index_map[left]];
-        int right_score = scores[index_map[right]];
+        ensure_scores();
+        auto lit = index_map.find(left);
+        auto rit = index_map.find(right);
+        int left_score = (lit != index_map.end() && lit->second >= 0 && static_cast<size_t>(lit->second) < scores.size()) ? scores[lit->second] : 0;
+        int right_score = (rit != index_map.end() && rit->second >= 0 && static_cast<size_t>(rit->second) < scores.size()) ? scores[rit->second] : 0;
         return left_score > right_score;
     }
     else {

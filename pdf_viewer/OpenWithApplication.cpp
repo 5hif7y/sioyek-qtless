@@ -84,6 +84,7 @@ int OpenWithApplication::exec() {
     }
 
     MainWidget* main_widget = windows[0];
+    QMetaObject::set_main_thread();
 
     // Determine initial window size
     int win_w = 1024;
@@ -636,6 +637,9 @@ int OpenWithApplication::exec() {
                 }
             } while (SDL_PollEvent(&event));
         }
+
+        // Drain cross-thread QMetaObject::invokeMethod callbacks on main thread
+        QMetaObject::process_pending_invocations();
 
         // Poll single-instance UNIX socket IPC (CLI forwarding, SyncTeX forward search)
         if (run_guard) {
