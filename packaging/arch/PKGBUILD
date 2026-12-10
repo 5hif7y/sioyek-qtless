@@ -46,4 +46,6 @@ package() {
   install -Dm644 -t "$pkgdir/usr/share/man/man1" resources/sioyek.1
   install -d "$pkgdir/usr/share/sioyek/shaders"
   cp -r pdf_viewer/shaders/* "$pkgdir/usr/share/sioyek/shaders"
+  install -d "$pkgdir/usr/share/sioyek/data"
+  cp -r data/*.json "$pkgdir/usr/share/sioyek/data"
 }

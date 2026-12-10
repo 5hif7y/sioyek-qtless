@@ -5,6 +5,9 @@
 #include <unordered_map>
 #include <map>
 #include <chrono>
+#include <ctime>
+#include <cstdio>
+#include <regex.h>
 #include <iostream>
 #include <cwctype>
 #include <algorithm>
@@ -522,13 +525,48 @@ public:
     QString pattern() const { return QString::fromStdString(pat); }
 };
 
-inline QStringList QString::split(const QRegularExpression&, int) const {
+inline QStringList QString::split(const QRegularExpression& rx, int behavior) const {
     QStringList res;
-    std::wistringstream iss(d);
-    std::wstring token;
-    while (iss >> token) {
-        res.push_back(QString::fromStdWString(token));
+    if (rx.pat.empty() || rx.pat == "\\s" || rx.pat == "\\s+") {
+        std::wistringstream iss(d);
+        std::wstring token;
+        while (iss >> token) {
+            res.push_back(QString::fromStdWString(token));
+        }
+        return res;
     }
+    std::string utf8 = toStdString();
+    regex_t re;
+    if (regcomp(&re, rx.pat.c_str(), REG_EXTENDED) != 0) {
+        std::wistringstream iss(d);
+        std::wstring token;
+        while (iss >> token) {
+            res.push_back(QString::fromStdWString(token));
+        }
+        return res;
+    }
+    size_t pos = 0;
+    regmatch_t m;
+    while (pos <= utf8.size() && regexec(&re, utf8.c_str() + pos, 1, &m, 0) == 0) {
+        std::string part = utf8.substr(pos, static_cast<size_t>(m.rm_so));
+        if (behavior == 0 || !part.empty()) {
+            res.push_back(QString::fromStdString(part));
+        }
+        size_t adv = static_cast<size_t>(m.rm_eo);
+        if (adv == 0) {
+            if (pos >= utf8.size()) break;
+            pos += 1;
+        } else {
+            pos += adv;
+        }
+    }
+    if (pos <= utf8.size()) {
+        std::string tail = utf8.substr(pos);
+        if (behavior == 0 || !tail.empty()) {
+            res.push_back(QString::fromStdString(tail));
+        }
+    }
+    regfree(&re);
     return res;
 }
 
@@ -661,8 +699,27 @@ struct QDateTime {
     int64_t ms = 0;
     QDateTime() : ms(0) {}
     explicit QDateTime(int64_t m) : ms(m) {}
-    QDateTime(const std::string& s) : ms(0) {}
-    QDateTime(const QString& s) : ms(0) {}
+    QDateTime(const std::string& s) : ms(parse_iso_ms(s)) {}
+    QDateTime(const QString& s) : ms(parse_iso_ms(s.toStdString())) {}
+
+    static int64_t parse_iso_ms(const std::string& s) {
+        int y = 0, mon = 0, day = 0, h = 0, min = 0, sec = 0, msec = 0;
+        int matched = std::sscanf(s.c_str(), "%d-%d-%dT%d:%d:%d.%d", &y, &mon, &day, &h, &min, &sec, &msec);
+        if (matched < 6) {
+            matched = std::sscanf(s.c_str(), "%d-%d-%d %d:%d:%d", &y, &mon, &day, &h, &min, &sec);
+            msec = 0;
+        }
+        if (matched < 6) return 0;
+        struct tm tm_val{};
+        tm_val.tm_year = y - 1900;
+        tm_val.tm_mon = mon - 1;
+        tm_val.tm_mday = day;
+        tm_val.tm_hour = h;
+        tm_val.tm_min = min;
+        tm_val.tm_sec = sec;
+        time_t t = timegm(&tm_val);
+        return static_cast<int64_t>(t) * 1000 + msec;
+    }
 
     static QDateTime currentDateTime() {
         auto now = std::chrono::system_clock::now();
@@ -674,18 +731,33 @@ struct QDateTime {
         return std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
     }
 
-    static QDateTime fromString(const QString&, int = 0) {
-        return currentDateTime();
+    static QDateTime fromString(const QString& s, int = 0) {
+        int64_t parsed = parse_iso_ms(s.toStdString());
+        return parsed != 0 ? QDateTime(parsed) : currentDateTime();
     }
-    static QDateTime fromString(const std::string&, int = 0) {
-        return currentDateTime();
+    static QDateTime fromString(const std::string& s, int = 0) {
+        int64_t parsed = parse_iso_ms(s);
+        return parsed != 0 ? QDateTime(parsed) : currentDateTime();
+    }
+
+    std::string to_iso_string() const {
+        time_t secs = static_cast<time_t>(ms / 1000);
+        int rem_ms = static_cast<int>(ms % 1000);
+        if (rem_ms < 0) { rem_ms += 1000; secs -= 1; }
+        struct tm tm_val{};
+        gmtime_r(&secs, &tm_val);
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ",
+                      tm_val.tm_year + 1900, tm_val.tm_mon + 1, tm_val.tm_mday,
+                      tm_val.tm_hour, tm_val.tm_min, tm_val.tm_sec, rem_ms);
+        return std::string(buf);
     }
 
     QString toString(int = 0) const {
-        return QString("2026-01-01T00:00:00");
+        return QString::fromStdString(to_iso_string());
     }
     operator std::string() const {
-        return "2026-01-01T00:00:00";
+        return to_iso_string();
     }
 
     QDateTime addSecs(int secs) const {
@@ -979,6 +1051,7 @@ public:
     static inline TimeoutSignal timeout{};
     int interval_ms = 100;
     bool active = false;
+    bool single_shot = false;
     uint32_t last_tick = 0;
     SDL_TimerID timer_id = 0;
     std::function<void()> callback;
@@ -998,8 +1071,19 @@ public:
     }
 
     template<typename F>
-    static void singleShot(int, F&& func) {
-        func();
+    static void singleShot(int ms, F&& func) {
+        if (ms <= 0) {
+            func();
+            return;
+        }
+        auto* t = new QTimer();
+        t->single_shot = true;
+        t->setInterval(ms);
+        t->callback = [f = std::forward<F>(func), t]() mutable {
+            f();
+            t->deleteLater();
+        };
+        t->start();
     }
 
     void setInterval(int ms) { interval_ms = ms; }
@@ -1036,7 +1120,11 @@ public:
         if (!active || !callback) return;
         if (interval_ms <= 0 || (current_ticks - last_tick >= static_cast<uint32_t>(interval_ms))) {
             last_tick = current_ticks;
-            callback();
+            if (single_shot) {
+                active = false;
+            }
+            auto cb = callback;
+            cb();
         }
     }
 
@@ -1448,13 +1536,74 @@ public:
         const char* home = std::getenv("HOME");
         return QString::fromStdWString(std::filesystem::path(home ? home : ".").wstring());
     }
+    int filter_flags = AllEntries;
+    int sort_flags = Name;
     QDir() = default;
     QDir(const std::filesystem::path& path) : p(path) {}
     QDir(const QString& path) : p(path.toStdWString()) {}
-    void setFilter(int) {}
-    void setSorting(int) {}
-    std::vector<QFileInfo> entryInfoList(const QStringList& = {}, int = 0) const { return {}; }
-    bool mkpath(const QString&) const { return true; }
+    QDir(const char* path) : p(path ? path : "") {}
+    void setFilter(int f) { filter_flags = f; }
+    void setSorting(int s) { sort_flags = s; }
+    static bool match_wildcard(const std::string& pattern, const std::string& str) {
+        size_t pi = 0, si = 0, star = std::string::npos, match_s = 0;
+        while (si < str.size()) {
+            if (pi < pattern.size() && (pattern[pi] == '?' || std::tolower((unsigned char)pattern[pi]) == std::tolower((unsigned char)str[si]))) {
+                ++pi; ++si;
+            } else if (pi < pattern.size() && pattern[pi] == '*') {
+                star = pi++; match_s = si;
+            } else if (star != std::string::npos) {
+                pi = star + 1; si = ++match_s;
+            } else {
+                return false;
+            }
+        }
+        while (pi < pattern.size() && pattern[pi] == '*') ++pi;
+        return pi == pattern.size();
+    }
+    std::vector<QFileInfo> entryInfoList(const QStringList& nameFilters = {}, int extraFilter = 0) const {
+        std::vector<QFileInfo> res;
+        std::error_code ec;
+        if (!std::filesystem::exists(p, ec) || !std::filesystem::is_directory(p, ec)) return res;
+        int eff = extraFilter ? extraFilter : filter_flags;
+        std::vector<std::filesystem::directory_entry> entries;
+        for (const auto& entry : std::filesystem::directory_iterator(p, std::filesystem::directory_options::skip_permission_denied, ec)) {
+            if (ec) break;
+            bool is_dir = entry.is_directory(ec);
+            bool is_file = entry.is_regular_file(ec);
+            if ((eff & Files) && !(eff & Dirs) && !is_file) continue;
+            if ((eff & Dirs) && !(eff & Files) && !is_dir) continue;
+            if (!nameFilters.empty()) {
+                std::string fname = entry.path().filename().string();
+                bool ok = false;
+                for (const auto& f : nameFilters) {
+                    if (match_wildcard(f.toStdString(), fname)) { ok = true; break; }
+                }
+                if (!ok) continue;
+            }
+            entries.push_back(entry);
+        }
+        if (sort_flags & Time) {
+            std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
+                std::error_code e1, e2;
+                return a.last_write_time(e1) > b.last_write_time(e2);
+            });
+        } else {
+            std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
+                return a.path().filename().string() < b.path().filename().string();
+            });
+        }
+        for (const auto& e : entries) {
+            res.emplace_back(e.path().wstring());
+        }
+        return res;
+    }
+    bool mkpath(const QString& dirPath) const {
+        std::error_code ec;
+        std::filesystem::path target(dirPath.toStdWString());
+        if (target.is_relative() && !p.empty()) target = p / target;
+        std::filesystem::create_directories(target, ec);
+        return !ec;
+    }
     QString canonicalPath() const {
         try { return QString::fromStdWString(std::filesystem::canonical(p).wstring()); }
         catch (...) { return QString::fromStdWString(p.wstring()); }
@@ -1492,19 +1641,45 @@ namespace QIODeviceBase = QIODevice;
 class QFile {
     std::filesystem::path p;
     std::string content;
+    std::ofstream out_stream;
 public:
     enum OpenModeFlag {
         ReadOnly = 1,
         WriteOnly = 2,
         ReadWrite = 3,
-        Text = 4
+        Text = 4,
+        Append = 8
     };
 
-    QFile(const QString& path) : p(path.toStdWString()) {}
+    static std::filesystem::path resolve_qt_resource(const std::filesystem::path& raw) {
+        std::string s = raw.string();
+        if (s.rfind(":/", 0) != 0) return raw;
+        std::string rel = s.substr(2);
+        std::vector<std::filesystem::path> candidates = {
+            std::filesystem::path(rel),
+            std::filesystem::path("/usr/share/sioyek") / rel
+        };
+        char buf[PATH_MAX];
+        ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+        if (len > 0) {
+            buf[len] = '\0';
+            std::filesystem::path exe_dir = std::filesystem::path(buf).parent_path();
+            candidates.push_back(exe_dir / rel);
+            candidates.push_back(exe_dir.parent_path() / rel);
+            candidates.push_back(exe_dir.parent_path() / "share/sioyek" / rel);
+        }
+        std::error_code ec;
+        for (const auto& c : candidates) {
+            if (std::filesystem::exists(c, ec)) return c;
+        }
+        return std::filesystem::path(rel);
+    }
+
+    QFile(const QString& path) : p(resolve_qt_resource(std::filesystem::path(path.toStdWString()))) {}
     QString fileName() const { return QString::fromStdWString(p.filename().wstring()); }
     QString filePath() const { return QString::fromStdWString(p.wstring()); }
     bool exists() const { return std::filesystem::exists(p); }
-    static bool exists(const QString& path) { return std::filesystem::exists(path.toStdWString()); }
+    static bool exists(const QString& path) { return std::filesystem::exists(resolve_qt_resource(std::filesystem::path(path.toStdWString()))); }
     bool rename(const QString& new_name) {
         std::error_code ec;
         std::filesystem::rename(p, new_name.toStdWString(), ec);
@@ -1517,26 +1692,44 @@ public:
         return !ec;
     }
     bool open(int mode = ReadOnly) {
-        if (mode == ReadOnly) {
+        bool ok = true;
+        if (mode & ReadOnly) {
             std::ifstream f(p, std::ios::binary);
-            if (!f.is_open()) return false;
-            content.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-            return true;
+            if (!f.is_open()) {
+                if (!(mode & WriteOnly)) return false;
+            } else {
+                content.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            }
         }
-        return true;
+        if (mode & WriteOnly) {
+            if (out_stream.is_open()) out_stream.close();
+            std::ios::openmode om = std::ios::binary | ((mode & Append) ? std::ios::app : std::ios::trunc);
+            out_stream.open(p, om);
+            ok = out_stream.is_open();
+        }
+        return ok;
     }
-    void close() {}
+    void close() {
+        if (out_stream.is_open()) {
+            out_stream.flush();
+            out_stream.close();
+        }
+    }
+    void write(const char* s) {
+        if (s) write(std::string(s));
+    }
     void write(const QString& s) {
-        std::ofstream f(p, std::ios::binary);
-        if (f.is_open()) f << s.toStdString();
+        write(s.toStdString());
     }
     void write(const std::string& s) {
-        std::ofstream f(p, std::ios::binary);
-        if (f.is_open()) f << s;
+        if (!out_stream.is_open()) out_stream.open(p, std::ios::binary | std::ios::trunc);
+        if (out_stream.is_open()) {
+            out_stream.write(s.data(), static_cast<std::streamsize>(s.size()));
+            out_stream.flush();
+        }
     }
     void write(const QByteArray& b) {
-        std::ofstream f(p, std::ios::binary);
-        if (f.is_open()) f << b.toStdString();
+        write(b.toStdString());
     }
     std::string readAll() const { return content; }
 };
