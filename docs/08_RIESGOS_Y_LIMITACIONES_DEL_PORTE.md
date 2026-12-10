@@ -255,6 +255,17 @@ Se cerraron también los hallazgos de la segunda auditoría (compilado limpio `c
 | **Overlays `QPainter` + HiDPI (§1.3, §2.12)** | `1846252b` | `QPainterBackend` sobre `TextRenderer` (pila `save`/`restore`, `fillRect`, `drawRect`, `drawLine`, `drawText` simple/multilínea, `QFontMetrics` real, preservación de estado OpenGL y escala HiDPI). |
 | **Modelos y selectores modales (§2.7)** | `941744c8` | `QStandardItem`, `QStandardItemModel`, `create_table_model()`, `QStringListModel`, `QSortFilterProxyModel` (filtrado recursivo en árboles + ordenación fuzzy + `mapToSource`), `QItemSelectionModel`, `QWidget::parentWidget()` real y overlay modal OpenGL/FreeType2 con navegación por teclado para `:` / `t` / `b` / `o` / `g` / `m`. |
 
-### Qué sigue pendiente / fuera de alcance
-- **Red (`QNetworkAccessManager`, §2.3)**, **JavaScript (`QJSEngine`, §2.6)**, **TTS (§2.17)** y **multi-ventana SDL** (el loop actual conduce `windows[0]`).
-- **Prueba interactiva en sesión gráfica real** con el nuevo binario `build/sioyek`.
+### Tercera tanda — Tier 1, Tier 2 y Tier 3 (10 de diciembre de 2026)
+
+Una prueba viva bajo `Xvfb` + `xdotool` expuso un `SIGSEGV` real al abrir la Tabla de Contenidos (`t`), causado por `Document::get_toc_model() { return nullptr; }`. Se cerró toda la brecha de estabilidad, internacionalización, renderizado, red y tests automatizados:
+
+| Área | Commit(s) | Verificación |
+| :--- | :--- | :--- |
+| **Crash TOC (`t`), data race, proxy OOB y `invokeMethod`** | `9b1aa819`, `5b2131e2` | Restaurado `get_model_from_toc()` + `Document::get_toc_model()`, `std::atomic<bool> async_render_invalidated`, bounds checks en `MySortFilterProxyModel` y cola thread-safe en `QMetaObject::invokeMethod()`. |
+| **`fontconfig` Unicode, reset atlas, `drawPixmap`, `QProcess` pipe y `libcurl`** | `f83a5103` | Fallback de fuentes Unicode por codepoint vía `fontconfig`, reset automático del atlas, `QPainter::drawPixmap`/`drawImage`, `pipe2(..., O_CLOEXEC)` en `QProcess::startDetached()` y `QNetworkAccessManager` asíncrono sobre `libcurl` (`http_client.cpp`). |
+| **`SDL_TEXTINPUT` i18n, mouse en selectores, hints y multi-ventana SDL** | `17c6f538` | Soporte de layouts no-US (`es`/`latam`, tildes, `ñ`), click/rueda en selectores modales, popup `command_hints_label` y gestión dinámica de múltiples ventanas SDL sincronizadas con `windows`. |
+| **Modularidad del shim + Suite `CTest` y E2E en `Xvfb`** | `7d47f2d5`, `7bfa2419`, `0e2bd62a` | Stubs de Android/QML aislados en `compat_touch_stubs.h`; `ctest --test-dir build` ejecuta `compat_unit` (Passed) + `e2e_xvfb` (Passed: 0 Qt, `--help`, `Down`, TOC `t`, `:` + filtro `zoom`, hints `g`, cierre limpio y `auto.config` sin `%1`/`%2`). |
+
+### Limitaciones voluntariamente fuera de alcance
+- **Scripting JS (`QJSEngine`, §2.6)** y **TTS (`QTextToSpeech`, §2.17)**: deshabilitados a propósito para mantener el binario libre de motores JS/voz pesados.
+- **Modo táctil móvil (`touchui/`)**: aislado fuera del build de escritorio (`compat_touch_stubs.h`).

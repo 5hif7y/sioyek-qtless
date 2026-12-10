@@ -5,25 +5,27 @@ Fork experimental de [ahrm/sioyek](https://github.com/ahrm/sioyek) desacoplado d
 ## Qué cambia respecto al Sioyek original
 
 - **0 librerías Qt enlazadas** (`ldd sioyek | grep -i qt` vacío; frente a ~15 librerías Qt en upstream).
-- **Dependencias de runtime mínimas:** `libmupdf`, `sdl2`, `libepoxy`, `freetype2`, `sqlite3`, `zlib`.
+- **Dependencias de runtime mínimas:** `libmupdf`, `sdl2`, `libepoxy`, `freetype2`, `fontconfig`, `curl`, `sqlite3`, `zlib`.
 - **Capa de compatibilidad y plataforma:**
-  - `pdf_viewer/compat.h` — emulación de superficie de API Qt6 sobre STL/SDL2 (`-DSIOYEK_QT6` selecciona este shim, **no** enlaza Qt).
-  - `pdf_viewer/platform/sdl_window.{h,cpp}` — ventana nativa SDL2 y contexto OpenGL 3.3 Core.
-  - `pdf_viewer/simple_json.h`, `pdf_viewer/generic_value.h`, `pdf_viewer/utf8.h` — reemplazos de `QJsonDocument` y utilidades.
-  - `pdf_viewer/text_renderer.{h,cpp}`, `pdf_viewer/status_bar.{h,cpp}` — motor FreeType2 y barra de estado nativa (en proceso de cableado).
+  - `pdf_viewer/compat.h` + `pdf_viewer/compat_touch_stubs.h` — emulación de API Qt6 sobre STL/SDL2/POSIX (`-DSIOYEK_QT6` selecciona este shim, **no** enlaza Qt).
+  - `pdf_viewer/platform/sdl_window.{h,cpp}` — ventanas SDL2 multi-window y contexto OpenGL 3.3 Core.
+  - `pdf_viewer/http_client.cpp` — cliente HTTP asíncrono sobre `libcurl` (`QNetworkAccessManager`).
+  - `pdf_viewer/text_renderer.{h,cpp}`, `pdf_viewer/status_bar.{h,cpp}` — motor FreeType2 + `fontconfig` Unicode fallback, overlays `QPainter`, barra de estado, barra de comandos, hints de acordes y selectores modales OpenGL.
+- **Suite de pruebas automatizada (CTest):** `tests/test_compat.cpp` (unitarios del shim) + `tests/test_e2e_xvfb.sh` (prueba viva bajo `Xvfb` + `xdotool`).
 - **Sistema de build sin `AUTOMOC`/`AUTORCC`/`AUTOUIC`:** tanto `CMakeLists.txt` como `Makefile` compilan 22 fuentes C++ y 3 fuentes C sin ninguna dependencia de Qt.
 
 ## Compilación
 
 ### Dependencias (Arch Linux)
 ```bash
-sudo pacman -S cmake sdl2 libepoxy freetype2 libmupdf sqlite zlib pkgconf
+sudo pacman -S cmake sdl2 libepoxy freetype2 fontconfig curl libmupdf sqlite zlib pkgconf
 ```
 
-### Con CMake
+### Con CMake + Tests (CTest)
 ```bash
-cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build -j1
+ctest --test-dir build --output-on-failure -V
 ```
 *(Se recomienda `-j1` en equipos con poca RAM porque `main_widget.cpp` tiene ~12k líneas).*
 
