@@ -217,9 +217,93 @@ public:
         return replace(QString(before), QString::number(val));
     }
 
+    template<typename T>
+    static std::wstring arg_to_wstring(const T& val) {
+        using D = std::decay_t<T>;
+        if constexpr (std::is_same_v<D, QString>) {
+            return val.toStdWString();
+        } else if constexpr (std::is_same_v<D, std::wstring>) {
+            return val;
+        } else if constexpr (std::is_same_v<D, const wchar_t*> || std::is_same_v<D, wchar_t*>) {
+            return val ? std::wstring(val) : std::wstring();
+        } else if constexpr (std::is_same_v<D, std::string>) {
+            return utf8_decode(val);
+        } else if constexpr (std::is_same_v<D, const char*> || std::is_same_v<D, char*>) {
+            return val ? utf8_decode(val) : std::wstring();
+        } else if constexpr (std::is_same_v<D, char> || std::is_same_v<D, wchar_t>) {
+            return std::wstring(1, static_cast<wchar_t>(val));
+        } else if constexpr (std::is_arithmetic_v<D>) {
+            return QString::number(val).toStdWString();
+        } else {
+            return QString(val).toStdWString();
+        }
+    }
+
+    QString arg_multi(const std::vector<std::wstring>& vals) const {
+        if (vals.empty()) return *this;
+
+        // Collect all distinct placeholder numbers %1..%99 in ascending order (Qt semantics)
+        std::vector<int> nums;
+        for (size_t i = 0; i < d.size(); ++i) {
+            if (d[i] == L'%' && i + 1 < d.size() && d[i + 1] >= L'0' && d[i + 1] <= L'9') {
+                int num = d[i + 1] - L'0';
+                size_t step = 1;
+                if (i + 2 < d.size() && d[i + 2] >= L'0' && d[i + 2] <= L'9') {
+                    num = num * 10 + (d[i + 2] - L'0');
+                    step = 2;
+                }
+                if (num >= 1) {
+                    if (std::find(nums.begin(), nums.end(), num) == nums.end()) {
+                        nums.push_back(num);
+                    }
+                }
+                i += step;
+            }
+        }
+        if (nums.empty()) return *this;
+        std::sort(nums.begin(), nums.end());
+
+        std::map<int, std::wstring> repl;
+        size_t count = std::min(nums.size(), vals.size());
+        for (size_t i = 0; i < count; ++i) {
+            repl[nums[i]] = vals[i];
+        }
+
+        std::wstring out;
+        out.reserve(d.size() + 32);
+        for (size_t i = 0; i < d.size(); ++i) {
+            if (d[i] == L'%' && i + 1 < d.size() && d[i + 1] >= L'0' && d[i + 1] <= L'9') {
+                int num = d[i + 1] - L'0';
+                size_t step = 1;
+                if (i + 2 < d.size() && d[i + 2] >= L'0' && d[i + 2] <= L'9') {
+                    int num2 = num * 10 + (d[i + 2] - L'0');
+                    if (repl.count(num2)) {
+                        num = num2;
+                        step = 2;
+                    } else if (!repl.count(num)) {
+                        num = num2;
+                        step = 2;
+                    }
+                }
+                auto it = repl.find(num);
+                if (it != repl.end()) {
+                    out += it->second;
+                    i += step;
+                    continue;
+                }
+            }
+            out.push_back(d[i]);
+        }
+        return QString(out);
+    }
+
     template<typename T, typename... Args>
     QString arg(T&& first, Args&&... rest) const {
-        return *this;
+        std::vector<std::wstring> vals;
+        vals.reserve(1 + sizeof...(Args));
+        vals.push_back(arg_to_wstring(std::forward<T>(first)));
+        (vals.push_back(arg_to_wstring(std::forward<Args>(rest))), ...);
+        return arg_multi(vals);
     }
 
     QString trimmed() const {
@@ -900,6 +984,7 @@ public:
     std::function<void()> callback;
 
     static inline std::vector<QTimer*> all_timers;
+    static inline std::vector<QTimer*> deferred_deletes;
 
     QTimer(QObject* parent = nullptr) {
         all_timers.push_back(this);
@@ -908,6 +993,8 @@ public:
         stop();
         auto it = std::find(all_timers.begin(), all_timers.end(), this);
         if (it != all_timers.end()) all_timers.erase(it);
+        auto dit = std::find(deferred_deletes.begin(), deferred_deletes.end(), this);
+        if (dit != deferred_deletes.end()) deferred_deletes.erase(dit);
     }
 
     template<typename F>
@@ -930,7 +1017,19 @@ public:
     }
     void deleteLater() {
         stop();
-        delete this;
+        if (std::find(deferred_deletes.begin(), deferred_deletes.end(), this) == deferred_deletes.end()) {
+            deferred_deletes.push_back(this);
+        }
+    }
+
+    static void process_deferred_deletes() {
+        while (!deferred_deletes.empty()) {
+            std::vector<QTimer*> batch;
+            batch.swap(deferred_deletes);
+            for (QTimer* t : batch) {
+                delete t;
+            }
+        }
     }
 
     void check_tick(uint32_t current_ticks) {
@@ -956,9 +1055,26 @@ class QEvent;
 
 class QObject {
 public:
-    virtual ~QObject() = default;
+    static inline std::vector<QObject*> deferred_deletes;
+    virtual ~QObject() {
+        auto it = std::find(deferred_deletes.begin(), deferred_deletes.end(), this);
+        if (it != deferred_deletes.end()) deferred_deletes.erase(it);
+    }
     virtual bool eventFilter(QObject* watched, QEvent* event) { return false; }
-    virtual void deleteLater() { delete this; }
+    virtual void deleteLater() {
+        if (std::find(deferred_deletes.begin(), deferred_deletes.end(), this) == deferred_deletes.end()) {
+            deferred_deletes.push_back(this);
+        }
+    }
+    static void process_deferred_deletes() {
+        while (!deferred_deletes.empty()) {
+            std::vector<QObject*> batch;
+            batch.swap(deferred_deletes);
+            for (QObject* obj : batch) {
+                delete obj;
+            }
+        }
+    }
     template<typename T, typename Func>
     static int connect(T* sender, void*, Func slot) {
         return 1;

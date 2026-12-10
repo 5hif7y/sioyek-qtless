@@ -321,8 +321,13 @@ int OpenWithApplication::exec() {
                 sdl_win.swap_buffers();
             }
         }
+        // Drain deferred deleteLater() queues safely after event/render processing
+        QObject::process_deferred_deletes();
+        QTimer::process_deferred_deletes();
     }
 
+    QObject::process_deferred_deletes();
+    QTimer::process_deferred_deletes();
     sdl_win.destroy();
     return 0;
 }
