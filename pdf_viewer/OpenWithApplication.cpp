@@ -401,6 +401,12 @@ int OpenWithApplication::exec() {
         QTimer::process_deferred_deletes();
     }
 
+    // Persist reading position, SQLite state, and auto.config before shutting down
+    {
+        QCloseEvent close_ev;
+        main_widget->closeEvent(&close_ev);
+    }
+
     QObject::process_deferred_deletes();
     QTimer::process_deferred_deletes();
     sdl_win.destroy();
