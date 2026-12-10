@@ -242,7 +242,19 @@ Una segunda auditoría de flujo vivo (`OpenWithApplication.cpp` ↔ `compat.h` �
 | **IPC `RunGuard` muerto y título de ventana (§2.16)** | `RunGuard::poll_events()` no se invocaba desde ningún sitio y `setWindowTitle()` no llamaba a `SdlWindow::set_title()`. | ✅ **Resuelto** (`79575c2e`): `RunGuard*` inyectado desde `main.cpp`, bombeado en `OpenWithApplication::exec()`, y propagación reactiva del título de ventana. |
 | **Barra de estado y entrada de comandos (§1.7)** | `StatusBar` y `TextRenderer` eran código muerto; además `TextRenderer::get_glyph()` desvinculaba `GL_TEXTURE_2D` a mitad de `draw_text()` y solo buscaba fuentes que no existían en Arch actual. | ✅ **Resuelto** (`29ba2588`): preservación de estado GL en `get_glyph()`, descubrimiento de fuentes (`Adwaita`, `Noto`, fallback `/usr/share/fonts`), y renderizado real de barra de estado inferior + barra de comandos superior en cada frame. |
 
-### Qué sigue pendiente tras estos fixes
-- **`QPainter` vacío (§1.3):** overlays de `paintGL()` (etiquetas de enlaces, hints, rectángulos de bookmarks).
-- **`QFileDialog` (§1.5), `QProcess::startDetached` (§1.4), `QFileSystemWatcher` (§2.4), `QClipboard::setPixmap` (§1.6), `RawPixmap::copy/save` (§1.8).**
-- **Modelos de ítems / selectores (§2.7)** y **prueba interactiva en sesión gráfica real** con el nuevo binario.
+### Segunda tanda de fixes — Bloques A y B (10 de diciembre de 2026)
+
+Se cerraron también los hallazgos de la segunda auditoría (compilado limpio `cmake --build build -j1` en 5m45s, 0 errores, 0 librerías Qt):
+
+| Área | Commit | Qué se implementó |
+| :--- | :--- | :--- |
+| **Persistencia al cerrar** | `b4a9ca2c` | `MainWidget::closeEvent()` invocado al salir del loop SDL (`SDL_QUIT` / `SDL_WINDOWEVENT_CLOSE`) para guardar posición y `auto.config`. |
+| **CLI (`QCommandLineParser`) (§2.14)** | `cb9a8339` | Respeto de aridad de opciones (`takes_value()`), separador `--` y salida real de `--help`/`-h`. |
+| **I/O, `QDir`, `QDateTime`, regex, `singleShot` (§2.8–§2.10)** | `7fb9969f` | Flags `QFile::open()`, escritura incremental sin truncado, resolución de `:/data/*.json` (+ `PKGBUILD`), `QDir::entryInfoList()`/`mkpath()`, `QDateTime` ISO-8601 real, `QString::split(regex)` con `<regex.h>` POSIX y `QTimer::singleShot` asíncrono. |
+| **OS: `QProcess`, `inotify`, `RawPixmap`, clipboard, `QFileDialog` (§1.4–§1.6, §1.8, §2.4)** | `552e0282`, `f9ce3c8b` | `QProcess::startDetached()` vía double-fork POSIX, `QFileSystemWatcher` con `inotify(7)` bombeado en el loop SDL, recorte y escritura PNG real en `RawPixmap` vía `zlib`, portapapeles de imágenes vía `wl-copy`/`xclip` y `QFileDialog` vía `zenity`/`kdialog`. |
+| **Overlays `QPainter` + HiDPI (§1.3, §2.12)** | `1846252b` | `QPainterBackend` sobre `TextRenderer` (pila `save`/`restore`, `fillRect`, `drawRect`, `drawLine`, `drawText` simple/multilínea, `QFontMetrics` real, preservación de estado OpenGL y escala HiDPI). |
+| **Modelos y selectores modales (§2.7)** | `941744c8` | `QStandardItem`, `QStandardItemModel`, `create_table_model()`, `QStringListModel`, `QSortFilterProxyModel` (filtrado recursivo en árboles + ordenación fuzzy + `mapToSource`), `QItemSelectionModel`, `QWidget::parentWidget()` real y overlay modal OpenGL/FreeType2 con navegación por teclado para `:` / `t` / `b` / `o` / `g` / `m`. |
+
+### Qué sigue pendiente / fuera de alcance
+- **Red (`QNetworkAccessManager`, §2.3)**, **JavaScript (`QJSEngine`, §2.6)**, **TTS (§2.17)** y **multi-ventana SDL** (el loop actual conduce `windows[0]`).
+- **Prueba interactiva en sesión gráfica real** con el nuevo binario `build/sioyek`.
