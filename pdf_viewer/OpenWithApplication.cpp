@@ -5,9 +5,69 @@
 #include "platform/sdl_window.h"
 #include "status_bar.h"
 #include "text_renderer.h"
+#include "ui.h"
 #include "config.h"
+#include <algorithm>
 #include <iostream>
 #include <SDL2/SDL.h>
+
+namespace {
+struct FlatSelectorRow {
+    QModelIndex index;
+    std::wstring left_text;
+    std::wstring right_text;
+    int depth = 0;
+};
+
+void flatten_model_rows(QAbstractItemModel* model, const QModelIndex& parent, int depth, std::vector<FlatSelectorRow>& out, size_t max_rows = 2000) {
+    if (!model || out.size() >= max_rows) return;
+    int n_rows = model->rowCount(parent);
+    int n_cols = std::max(1, model->columnCount(parent));
+    for (int r = 0; r < n_rows && out.size() < max_rows; ++r) {
+        QModelIndex idx0 = model->index(r, 0, parent);
+        if (!idx0.isValid()) continue;
+        FlatSelectorRow row;
+        row.index = idx0;
+        row.depth = depth;
+        row.left_text = model->data(idx0, 0).toString().toStdWString();
+        if (n_cols > 1) {
+            QModelIndex idx_last = model->index(r, n_cols - 1, parent);
+            if (idx_last.isValid()) {
+                row.right_text = model->data(idx_last, 0).toString().toStdWString();
+            }
+        }
+        out.push_back(std::move(row));
+        if (model->rowCount(idx0) > 0) {
+            flatten_model_rows(model, idx0, depth + 1, out, max_rows);
+        }
+    }
+}
+
+BaseSelectorWidget* active_selector(MainWidget* mw) {
+    if (!mw || mw->current_widget_stack.empty()) return nullptr;
+    QWidget* top = mw->current_widget_stack.back();
+    if (!top || !top->isVisible()) return nullptr;
+    return dynamic_cast<BaseSelectorWidget*>(top);
+}
+
+int find_selected_flat_row(const std::vector<FlatSelectorRow>& rows, QAbstractItemView* view) {
+    if (rows.empty() || !view) return -1;
+    QModelIndex cur = view->currentIndex();
+    if (!cur.isValid() && view->selectionModel()) {
+        cur = view->selectionModel()->currentIndex();
+    }
+    if (cur.isValid()) {
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (rows[i].index == cur) return static_cast<int>(i);
+        }
+        // Fallback: match by row number for flat models where initial index came from source model
+        if (cur.row() >= 0 && cur.row() < static_cast<int>(rows.size())) {
+            return cur.row();
+        }
+    }
+    return 0;
+}
+} // namespace
 
 extern std::vector<MainWidget*> windows;
 extern int MAIN_WINDOW_SIZE[2];
@@ -130,6 +190,90 @@ int OpenWithApplication::exec() {
                                         STATUS_BAR_TEXT_COLOR[0], STATUS_BAR_TEXT_COLOR[1], STATUS_BAR_TEXT_COLOR[2], 1.0f,
                                         dw, dh);
             }
+
+            // Render active modal selector overlay (CommandSelector, TOC, Bookmarks, FileSelector, etc.)
+            if (BaseSelectorWidget* sel = active_selector(main_widget)) {
+                QAbstractItemView* view = sel->get_view();
+                QAbstractItemModel* model = view ? view->model() : nullptr;
+                std::vector<FlatSelectorRow> rows;
+                if (model) {
+                    flatten_model_rows(model, QModelIndex(), 0, rows);
+                }
+                int sel_idx = find_selected_flat_row(rows, view);
+
+                // Translucent dim backdrop
+                text_renderer.draw_rect(0.0f, 0.0f, static_cast<float>(dw), static_cast<float>(dh),
+                                        0.0f, 0.0f, 0.0f, 0.45f, dw, dh);
+
+                float pad = 12.0f;
+                float box_w = std::max(320.0f, static_cast<float>(dw) * 0.78f);
+                float box_h = std::max(220.0f, static_cast<float>(dh) * 0.72f);
+                float box_x = (static_cast<float>(dw) - box_w) * 0.5f;
+                float box_y = (static_cast<float>(dh) - box_h) * 0.5f;
+
+                // Modal panel + border
+                text_renderer.draw_rect(box_x - 2.0f, box_y - 2.0f, box_w + 4.0f, box_h + 4.0f,
+                                        0.45f, 0.55f, 0.75f, 0.9f, dw, dh);
+                text_renderer.draw_rect(box_x, box_y, box_w, box_h,
+                                        0.10f, 0.11f, 0.14f, 0.96f, dw, dh);
+
+                int fh = text_renderer.get_font_height();
+                int asc = text_renderer.get_font_ascent();
+                float row_h = static_cast<float>(fh + 10);
+
+                // Search input header bar
+                text_renderer.draw_rect(box_x, box_y, box_w, row_h + 4.0f,
+                                        0.16f, 0.18f, 0.23f, 1.0f, dw, dh);
+                std::wstring query = sel->get_line_edit() ? sel->get_line_edit()->text().toStdWString() : L"";
+                std::wstring header_left = L"> " + query + L"_";
+                std::wstring header_right = L"[" + std::to_wstring(rows.empty() ? 0 : (sel_idx + 1)) +
+                                            L"/" + std::to_wstring(rows.size()) + L"]";
+                float hdr_baseline = box_y + 6.0f + static_cast<float>(asc);
+                text_renderer.draw_text(header_left, box_x + pad, hdr_baseline,
+                                        0.95f, 0.97f, 1.0f, 1.0f, dw, dh);
+                float hr_w = text_renderer.get_text_width(header_right);
+                text_renderer.draw_text(header_right, box_x + box_w - pad - hr_w, hdr_baseline,
+                                        0.65f, 0.72f, 0.85f, 1.0f, dw, dh);
+
+                // Visible scrollable rows
+                float list_top = box_y + row_h + 8.0f;
+                float list_h = std::max(0.0f, box_h - (row_h + 12.0f));
+                int max_visible = std::max(1, static_cast<int>(list_h / row_h));
+                int start_row = 0;
+                if (sel_idx >= max_visible) {
+                    start_row = sel_idx - max_visible + 1;
+                }
+                int end_row = std::min(static_cast<int>(rows.size()), start_row + max_visible);
+
+                for (int i = start_row; i < end_row; ++i) {
+                    float ry = list_top + static_cast<float>(i - start_row) * row_h;
+                    bool is_sel = (i == sel_idx);
+                    if (is_sel) {
+                        text_renderer.draw_rect(box_x + 4.0f, ry, box_w - 8.0f, row_h - 1.0f,
+                                                0.23f, 0.36f, 0.58f, 0.95f, dw, dh);
+                    }
+                    float baseline = ry + 4.0f + static_cast<float>(asc);
+                    float indent = static_cast<float>(rows[i].depth) * 16.0f;
+                    std::wstring left = rows[i].left_text;
+                    std::wstring right = rows[i].right_text;
+                    float right_w = right.empty() ? 0.0f : text_renderer.get_text_width(right);
+                    float avail_left = box_w - 2.0f * pad - indent - (right.empty() ? 0.0f : right_w + 16.0f);
+                    if (avail_left > 20.0f && text_renderer.get_text_width(left) > avail_left) {
+                        while (left.size() > 3 && text_renderer.get_text_width(left + L"...") > avail_left) {
+                            left.pop_back();
+                        }
+                        left += L"...";
+                    }
+                    float cr = is_sel ? 1.0f : 0.86f;
+                    float cg = is_sel ? 1.0f : 0.88f;
+                    float cb = is_sel ? 1.0f : 0.92f;
+                    text_renderer.draw_text(left, box_x + pad + indent, baseline, cr, cg, cb, 1.0f, dw, dh);
+                    if (!right.empty()) {
+                        text_renderer.draw_text(right, box_x + box_w - pad - right_w, baseline,
+                                                0.72f, 0.80f, 0.92f, 1.0f, dw, dh);
+                    }
+                }
+            }
         }
 
         sdl_win.swap_buffers();
@@ -199,6 +343,107 @@ int OpenWithApplication::exec() {
                     bool ctrl  = (mod & KMOD_CTRL)  != 0;
                     bool alt   = (mod & KMOD_ALT)   != 0;
                     bool gui   = (mod & KMOD_GUI)   != 0;
+
+                    // Handle keyboard navigation and fuzzy filtering for active modal selector
+                    if (BaseSelectorWidget* sel = active_selector(main_widget)) {
+                        QAbstractItemView* view = sel->get_view();
+                        QAbstractItemModel* model = view ? view->model() : nullptr;
+                        auto move_flat_selection = [&](int delta) {
+                            if (!view || !model) return;
+                            std::vector<FlatSelectorRow> rows;
+                            flatten_model_rows(model, QModelIndex(), 0, rows);
+                            if (rows.empty()) return;
+                            int cur = find_selected_flat_row(rows, view);
+                            int next = cur + delta;
+                            int n = static_cast<int>(rows.size());
+                            if (next < 0) next = (delta == -1) ? (n - 1) : 0;
+                            if (next >= n) next = (delta == 1) ? 0 : (n - 1);
+                            view->setCurrentIndex(rows[next].index);
+                            main_widget->invalidate_render();
+                        };
+
+                        if (sym == SDLK_ESCAPE) {
+                            main_widget->handle_escape();
+                            main_widget->invalidate_render();
+                            break;
+                        } else if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
+                            if (view && model) {
+                                std::vector<FlatSelectorRow> rows;
+                                flatten_model_rows(model, QModelIndex(), 0, rows);
+                                int cur = find_selected_flat_row(rows, view);
+                                if (cur >= 0 && cur < static_cast<int>(rows.size())) {
+                                    view->setCurrentIndex(rows[cur].index);
+                                }
+                            }
+                            sel->simulate_select();
+                            main_widget->invalidate_render();
+                            break;
+                        } else if (sym == SDLK_DOWN || (sym == SDLK_TAB && !shift) || (ctrl && (sym == SDLK_n || sym == SDLK_j))) {
+                            move_flat_selection(1);
+                            break;
+                        } else if (sym == SDLK_UP || (sym == SDLK_TAB && shift) || (ctrl && (sym == SDLK_p || sym == SDLK_k))) {
+                            move_flat_selection(-1);
+                            break;
+                        } else if (sym == SDLK_PAGEDOWN) {
+                            move_flat_selection(10);
+                            break;
+                        } else if (sym == SDLK_PAGEUP) {
+                            move_flat_selection(-10);
+                            break;
+                        } else if (sym == SDLK_HOME) {
+                            move_flat_selection(-100000);
+                            break;
+                        } else if (sym == SDLK_END) {
+                            move_flat_selection(100000);
+                            break;
+                        } else if (sym == SDLK_BACKSPACE) {
+                            if (QLineEdit* le = sel->get_line_edit()) {
+                                QString s = le->text();
+                                s.chop(1);
+                                sel->apply_filter_text(s);
+                                main_widget->invalidate_render();
+                            }
+                            break;
+                        } else if (sym >= 32 && sym < 127 && !ctrl && !alt && !gui) {
+                            char ch = static_cast<char>(sym);
+                            if (shift) {
+                                if (ch >= 'a' && ch <= 'z') ch = ch - 'a' + 'A';
+                                else {
+                                    switch (ch) {
+                                        case '1': ch = '!'; break;
+                                        case '2': ch = '@'; break;
+                                        case '3': ch = '#'; break;
+                                        case '4': ch = '$'; break;
+                                        case '5': ch = '%'; break;
+                                        case '6': ch = '^'; break;
+                                        case '7': ch = '&'; break;
+                                        case '8': ch = '*'; break;
+                                        case '9': ch = '('; break;
+                                        case '0': ch = ')'; break;
+                                        case '-': ch = '_'; break;
+                                        case '=': ch = '+'; break;
+                                        case '[': ch = '{'; break;
+                                        case ']': ch = '}'; break;
+                                        case '\\': ch = '|'; break;
+                                        case ';': ch = ':'; break;
+                                        case '\'': ch = '"'; break;
+                                        case ',': ch = '<'; break;
+                                        case '.': ch = '>'; break;
+                                        case '/': ch = '?'; break;
+                                        case '`': ch = '~'; break;
+                                    }
+                                }
+                            }
+                            if (QLineEdit* le = sel->get_line_edit()) {
+                                QString s = le->text();
+                                s.push_back(ch);
+                                sel->apply_filter_text(s);
+                                main_widget->invalidate_render();
+                            }
+                            break;
+                        }
+                        break;
+                    }
 
                     // Handle text input for command line edit if visible
                     if (main_widget->text_command_line_edit_container &&

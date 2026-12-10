@@ -2284,10 +2284,11 @@ class QWidget : public QObject {
 public:
     int widget_width = 1024;
     int widget_height = 768;
+    QWidget* parent_w = nullptr;
     bool visible = true;
     bool focused = true;
     bool needs_repaint = false;
-    QWidget(QWidget* parent = nullptr) {}
+    QWidget(QWidget* parent = nullptr) : parent_w(parent) {}
     virtual ~QWidget() = default;
     virtual void setFocus() { focused = true; }
     virtual void show() { visible = true; needs_repaint = true; }
@@ -2347,7 +2348,7 @@ public:
     virtual void setCursor(int) {}
     virtual void unsetCursor() {}
     virtual QScreen* screen() const { static QScreen s; return &s; }
-    virtual QWidget* parentWidget() const { return nullptr; }
+    virtual QWidget* parentWidget() const { return parent_w; }
     virtual void move(int x, int y) {}
     virtual void move(const QPoint&) {}
     virtual void resize(int w, int h) { widget_width = w; widget_height = h; }
@@ -2837,27 +2838,33 @@ public:
 class MainWidget;
 struct UIRect;
 
+class QAbstractItemModel;
+
 class QModelIndex {
 public:
     int r = -1, c = -1;
     void* p = nullptr;
+    const QAbstractItemModel* m = nullptr;
     QModelIndex() = default;
-    QModelIndex(int row, int col, void* ptr = nullptr) : r(row), c(col), p(ptr) {}
+    QModelIndex(int row, int col, void* ptr = nullptr, const QAbstractItemModel* model = nullptr)
+        : r(row), c(col), p(ptr), m(model) {}
     int row() const { return r; }
     int column() const { return c; }
     bool isValid() const { return r >= 0 && c >= 0; }
     void* internalPointer() const { return p; }
     quintptr internalId() const { return reinterpret_cast<quintptr>(p); }
-    QModelIndex parent() const { return QModelIndex(); }
-    QModelIndex sibling(int row, int column) const { return QModelIndex(row, column); }
-    GenericValue data(int role = 0) const { return GenericValue(); }
+    const QAbstractItemModel* model() const { return m; }
+    inline QModelIndex parent() const;
+    inline QModelIndex sibling(int row, int column) const;
+    inline GenericValue data(int role = 0) const;
     bool operator<(const QModelIndex& o) const {
         if (r != o.r) return r < o.r;
         if (c != o.c) return c < o.c;
-        return p < o.p;
+        if (p != o.p) return p < o.p;
+        return m < o.m;
     }
     bool operator==(const QModelIndex& o) const {
-        return r == o.r && c == o.c && p == o.p;
+        return r == o.r && c == o.c && p == o.p && m == o.m;
     }
     bool operator!=(const QModelIndex& o) const {
         return !(*this == o);
@@ -2871,8 +2878,13 @@ public:
     virtual ~QAbstractItemModel() = default;
     virtual int rowCount(const QModelIndex& parent = QModelIndex()) const { return 0; }
     virtual int columnCount(const QModelIndex& parent = QModelIndex()) const { return 0; }
-    virtual QModelIndex index(int row, int column, const QModelIndex& parent = QModelIndex()) const { return QModelIndex(row, column); }
-    virtual bool hasIndex(int row, int col, const QModelIndex& parent = QModelIndex()) const { return row >= 0 && col >= 0; }
+    virtual QModelIndex index(int row, int column, const QModelIndex& parent = QModelIndex()) const {
+        if (row < 0 || column < 0) return QModelIndex();
+        return QModelIndex(row, column, nullptr, this);
+    }
+    virtual bool hasIndex(int row, int col, const QModelIndex& parent = QModelIndex()) const {
+        return row >= 0 && col >= 0 && row < rowCount(parent) && col < std::max(1, columnCount(parent));
+    }
     virtual QModelIndex parent(const QModelIndex& child) const { return QModelIndex(); }
     virtual GenericValue data(const QModelIndex& index, int role = 0) const { return GenericValue(); }
     virtual bool setData(const QModelIndex& index, const GenericValue& value, int role = 0) { return false; }
@@ -2881,69 +2893,403 @@ public:
     virtual void sort(int column, int order = 0) {}
     virtual void invalidate() {}
     virtual void layoutChanged() {}
-    virtual bool removeRow(int row, const QModelIndex& parent = QModelIndex()) { return true; }
+    virtual bool removeRow(int row, const QModelIndex& parent = QModelIndex()) { return false; }
 };
+
+inline QModelIndex QModelIndex::parent() const {
+    return (isValid() && m) ? m->parent(*this) : QModelIndex();
+}
+inline QModelIndex QModelIndex::sibling(int row, int column) const {
+    return m ? m->index(row, column, parent()) : QModelIndex(row, column);
+}
+inline GenericValue QModelIndex::data(int role) const {
+    return (isValid() && m) ? m->data(*this, role) : GenericValue();
+}
 
 class QSortFilterProxyModel : public QAbstractItemModel {
 public:
+    struct ProxyNode {
+        QModelIndex source_index;
+        ProxyNode* parent_node = nullptr;
+        int proxy_row = 0;
+        std::vector<ProxyNode*> children;
+        ~ProxyNode() {
+            for (auto* ch : children) delete ch;
+        }
+    };
+
     QAbstractItemModel* src_model = nullptr;
-    virtual void setSourceModel(QAbstractItemModel* sourceModel) { src_model = sourceModel; }
+    QString filter_fixed;
+    QString filter_regex_pat;
+    int filter_case = Qt::CaseInsensitive;
+    int sort_case = Qt::CaseInsensitive;
+    int filter_col = 0;
+    bool recursive_filtering = false;
+    bool dynamic_sort_filter = false;
+    int last_sort_col = -1;
+    int last_sort_order = 0;
+    mutable ProxyNode root_node;
+    mutable bool cache_dirty = true;
+
+    ~QSortFilterProxyModel() override = default;
+
+    void clear_tree() const {
+        for (auto* ch : root_node.children) delete ch;
+        root_node.children.clear();
+        root_node.source_index = QModelIndex();
+        root_node.parent_node = nullptr;
+    }
+
+    bool row_or_descendant_accepted(int source_row, const QModelIndex& source_parent) const {
+        if (filterAcceptsRow(source_row, source_parent)) return true;
+        if (!recursive_filtering || !src_model) return false;
+        QModelIndex child_parent = src_model->index(source_row, 0, source_parent);
+        int n_ch = src_model->rowCount(child_parent);
+        for (int i = 0; i < n_ch; ++i) {
+            if (row_or_descendant_accepted(i, child_parent)) return true;
+        }
+        return false;
+    }
+
+    void build_subtree(ProxyNode* pnode, const QModelIndex& src_parent) const {
+        if (!src_model) return;
+        int n = src_model->rowCount(src_parent);
+        for (int r = 0; r < n; ++r) {
+            if (row_or_descendant_accepted(r, src_parent)) {
+                auto* node = new ProxyNode();
+                node->source_index = src_model->index(r, 0, src_parent);
+                node->parent_node = pnode;
+                node->proxy_row = static_cast<int>(pnode->children.size());
+                pnode->children.push_back(node);
+                if (src_model->rowCount(node->source_index) > 0) {
+                    build_subtree(node, node->source_index);
+                }
+            }
+        }
+        if (last_sort_col >= 0 && pnode->children.size() > 1) {
+            int col = last_sort_col;
+            int order = last_sort_order;
+            std::stable_sort(pnode->children.begin(), pnode->children.end(),
+                [this, col, order](const ProxyNode* a, const ProxyNode* b) {
+                    QModelIndex la = src_model->index(a->source_index.row(), col, a->source_index.parent());
+                    QModelIndex rb = src_model->index(b->source_index.row(), col, b->source_index.parent());
+                    return order == 0 ? lessThan(la, rb) : lessThan(rb, la);
+                });
+            for (size_t i = 0; i < pnode->children.size(); ++i) {
+                pnode->children[i]->proxy_row = static_cast<int>(i);
+            }
+        }
+    }
+
+    void ensure_built() const {
+        if (!cache_dirty) return;
+        cache_dirty = false;
+        clear_tree();
+        if (src_model) {
+            build_subtree(&root_node, QModelIndex());
+        }
+    }
+
+    const ProxyNode* node_for_index(const QModelIndex& idx) const {
+        if (!idx.isValid()) return &root_node;
+        if (idx.model() == this && idx.internalPointer()) {
+            return static_cast<const ProxyNode*>(idx.internalPointer());
+        }
+        return &root_node;
+    }
+
+    virtual void setSourceModel(QAbstractItemModel* sourceModel) {
+        src_model = sourceModel;
+        cache_dirty = true;
+    }
     virtual QAbstractItemModel* sourceModel() const { return src_model; }
-    virtual bool filterAcceptsRow(int source_row, const QModelIndex& source_parent) const { return true; }
-    virtual bool lessThan(const QModelIndex& source_left, const QModelIndex& source_right) const { return false; }
-    virtual void setFilterFixedString(const QString&) {}
-    virtual void setFilterRegularExpression(const QString&) {}
-    virtual QRegularExpression filterRegularExpression() const { return QRegularExpression(); }
-    virtual void setFilterCaseSensitivity(int) {}
-    virtual void setSortCaseSensitivity(int) {}
-    virtual void setFilterKeyColumn(int) {}
-    virtual int filterKeyColumn() const { return 0; }
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const override {
+        if (!src_model) return 0;
+        ensure_built();
+        const ProxyNode* pnode = node_for_index(parent);
+        return static_cast<int>(pnode->children.size());
+    }
+    int columnCount(const QModelIndex& parent = QModelIndex()) const override {
+        if (!src_model) return 0;
+        return src_model->columnCount(mapToSource(parent));
+    }
+    QModelIndex index(int row, int column, const QModelIndex& parent = QModelIndex()) const override {
+        if (!src_model || row < 0 || column < 0) return QModelIndex();
+        ensure_built();
+        const ProxyNode* pnode = node_for_index(parent);
+        if (row >= static_cast<int>(pnode->children.size())) return QModelIndex();
+        return QModelIndex(row, column, pnode->children[row], this);
+    }
+    QModelIndex parent(const QModelIndex& child) const override {
+        if (!child.isValid() || child.model() != this || !child.internalPointer()) return QModelIndex();
+        const ProxyNode* node = static_cast<const ProxyNode*>(child.internalPointer());
+        if (!node->parent_node || node->parent_node == &root_node) return QModelIndex();
+        return QModelIndex(node->parent_node->proxy_row, 0, node->parent_node, this);
+    }
+    GenericValue data(const QModelIndex& idx, int role = 0) const override {
+        if (!src_model || !idx.isValid()) return GenericValue();
+        QModelIndex src = mapToSource(idx);
+        return src.isValid() ? src_model->data(src, role) : GenericValue();
+    }
+    bool setData(const QModelIndex& idx, const GenericValue& value, int role = 0) override {
+        if (!src_model || !idx.isValid()) return false;
+        return src_model->setData(mapToSource(idx), value, role);
+    }
+    QModelIndex mapToSource(const QModelIndex& proxyIndex) const override {
+        if (!proxyIndex.isValid() || !src_model) return QModelIndex();
+        if (proxyIndex.model() == src_model) return proxyIndex;
+        if (proxyIndex.model() == this && proxyIndex.internalPointer()) {
+            const ProxyNode* node = static_cast<const ProxyNode*>(proxyIndex.internalPointer());
+            if (proxyIndex.column() == 0) return node->source_index;
+            return src_model->index(node->source_index.row(), proxyIndex.column(), node->source_index.parent());
+        }
+        return src_model->index(proxyIndex.row(), proxyIndex.column());
+    }
+    QModelIndex mapFromSource(const QModelIndex& sourceIndex) const override {
+        if (!sourceIndex.isValid() || !src_model) return QModelIndex();
+        ensure_built();
+        std::function<QModelIndex(const ProxyNode*)> find_rec = [&](const ProxyNode* p) -> QModelIndex {
+            for (const ProxyNode* ch : p->children) {
+                if (ch->source_index.row() == sourceIndex.row() &&
+                    ch->source_index.parent() == sourceIndex.parent()) {
+                    return QModelIndex(ch->proxy_row, sourceIndex.column(), const_cast<ProxyNode*>(ch), this);
+                }
+                QModelIndex sub = find_rec(ch);
+                if (sub.isValid()) return sub;
+            }
+            return QModelIndex();
+        };
+        return find_rec(&root_node);
+    }
+    bool removeRow(int row, const QModelIndex& parent = QModelIndex()) override {
+        if (!src_model) return false;
+        QModelIndex pidx = index(row, 0, parent);
+        if (!pidx.isValid()) return false;
+        QModelIndex sidx = mapToSource(pidx);
+        bool ok = src_model->removeRow(sidx.row(), sidx.parent());
+        cache_dirty = true;
+        return ok;
+    }
+
+    virtual bool filterAcceptsRow(int source_row, const QModelIndex& source_parent) const {
+        if (!src_model) return false;
+        QString pat = !filter_fixed.isEmpty() ? filter_fixed : filter_regex_pat;
+        if (pat.isEmpty()) return true;
+        auto match_col = [&](int c) -> bool {
+            QModelIndex idx = src_model->index(source_row, c, source_parent);
+            QString val = src_model->data(idx, filterRole()).toString();
+            if (filter_case == Qt::CaseInsensitive) {
+                return val.toLower().contains(pat.toLower());
+            }
+            return val.contains(pat);
+        };
+        if (filter_col < 0) {
+            int cols = std::max(1, src_model->columnCount(source_parent));
+            for (int c = 0; c < cols; ++c) {
+                if (match_col(c)) return true;
+            }
+            return false;
+        }
+        return match_col(filter_col);
+    }
+    virtual bool lessThan(const QModelIndex& source_left, const QModelIndex& source_right) const {
+        if (!src_model) return false;
+        QString l = src_model->data(source_left).toString();
+        QString r = src_model->data(source_right).toString();
+        if (sort_case == Qt::CaseInsensitive) return l.toLower() < r.toLower();
+        return l < r;
+    }
+    virtual void setFilterFixedString(const QString& s) { filter_fixed = s; cache_dirty = true; }
+    virtual void setFilterRegularExpression(const QString& s) { filter_regex_pat = s; cache_dirty = true; }
+    virtual QRegularExpression filterRegularExpression() const { return QRegularExpression(filter_regex_pat); }
+    virtual void setFilterCaseSensitivity(int cs) { filter_case = cs; cache_dirty = true; }
+    virtual void setSortCaseSensitivity(int cs) { sort_case = cs; cache_dirty = true; }
+    virtual void setFilterKeyColumn(int col) { filter_col = col; cache_dirty = true; }
+    virtual int filterKeyColumn() const { return filter_col; }
     virtual int filterRole() const { return 0; }
-    virtual void setRecursiveFilteringEnabled(bool) {}
-    virtual void setDynamicSortFilter(bool) {}
-    virtual void invalidate() {}
-    virtual void sort(int, int = 0) {}
+    virtual void setRecursiveFilteringEnabled(bool enabled) { recursive_filtering = enabled; cache_dirty = true; }
+    virtual void setDynamicSortFilter(bool enabled) { dynamic_sort_filter = enabled; }
+    void invalidate() override { cache_dirty = true; }
+    void sort(int column, int order = 0) override {
+        last_sort_col = column;
+        last_sort_order = order;
+        cache_dirty = true;
+        ensure_built();
+    }
 };
 
 class QStandardItem {
 public:
     QString txt;
     GenericValue val;
+    bool has_custom_val = false;
+    QStandardItem* parent_item = nullptr;
+    int item_row = 0;
+    int item_col = 0;
+    std::vector<std::vector<QStandardItem*>> child_rows;
+
     QStandardItem() = default;
     QStandardItem(const QString& text) : txt(text) {}
+    ~QStandardItem() { clear_children(); }
+
+    void clear_children() {
+        for (auto& r : child_rows) {
+            for (auto* it : r) delete it;
+        }
+        child_rows.clear();
+    }
     QString text() const { return txt; }
     void setText(const QString& text) { txt = text; }
     void setTextAlignment(int) {}
-    GenericValue data(int role = 0) const { return val; }
-    void setData(const GenericValue& v, int role = 0) { val = v; }
-    void appendRow(QStandardItem* item) {}
-    void appendRow(const std::vector<QStandardItem*>& items) {}
+    GenericValue data(int role = 0) const {
+        if (role == 0) return GenericValue(txt);
+        return has_custom_val ? val : GenericValue(txt);
+    }
+    void setData(const GenericValue& v, int role = 0) {
+        if (role == 0) txt = v.toString();
+        val = v;
+        has_custom_val = true;
+    }
+    void appendRow(QStandardItem* item) {
+        if (!item) return;
+        item->parent_item = this;
+        item->item_row = static_cast<int>(child_rows.size());
+        item->item_col = 0;
+        child_rows.push_back({ item });
+    }
+    void appendRow(const std::vector<QStandardItem*>& items) {
+        if (items.empty()) return;
+        int r = static_cast<int>(child_rows.size());
+        for (size_t c = 0; c < items.size(); ++c) {
+            if (items[c]) {
+                items[c]->parent_item = this;
+                items[c]->item_row = r;
+                items[c]->item_col = static_cast<int>(c);
+            }
+        }
+        child_rows.push_back(items);
+    }
     void setEditable(bool) {}
     void setSelectable(bool) {}
     void setEnabled(bool) {}
-    int rowCount() const { return 0; }
-    QStandardItem* child(int row, int column = 0) const { return nullptr; }
+    int rowCount() const { return static_cast<int>(child_rows.size()); }
+    int columnCount() const {
+        int max_c = 0;
+        for (const auto& r : child_rows) {
+            if (static_cast<int>(r.size()) > max_c) max_c = static_cast<int>(r.size());
+        }
+        return max_c;
+    }
+    QStandardItem* child(int row, int column = 0) const {
+        if (row < 0 || row >= static_cast<int>(child_rows.size())) return nullptr;
+        if (column < 0 || column >= static_cast<int>(child_rows[row].size())) return nullptr;
+        return child_rows[row][column];
+    }
 };
 
 class QStandardItemModel : public QAbstractItemModel {
 public:
-    std::vector<QStandardItem*> items;
+    mutable QStandardItem root_item;
+    int fixed_cols = 0;
+
     QStandardItemModel(QWidget* parent = nullptr) {}
-    QStandardItemModel(int rows, int cols, QWidget* parent = nullptr) {}
-    void appendRow(QStandardItem* item) { items.push_back(item); }
-    void appendRow(const std::vector<QStandardItem*>& its) {}
-    void clear() { items.clear(); }
-    QStandardItem* item(int row, int col = 0) const { return (row >= 0 && row < static_cast<int>(items.size())) ? items[row] : nullptr; }
-    QStandardItem* invisibleRootItem() const { static QStandardItem root; return &root; }
-    void setHorizontalHeaderLabels(const QStringList&) {}
-    void setHorizontalHeaderItem(int, QStandardItem*) {}
+    QStandardItemModel(int rows, int cols, QWidget* parent = nullptr) : fixed_cols(cols) {
+        for (int r = 0; r < rows; ++r) {
+            std::vector<QStandardItem*> row_items;
+            for (int c = 0; c < std::max(1, cols); ++c) row_items.push_back(new QStandardItem());
+            root_item.appendRow(row_items);
+        }
+    }
+
+    QStandardItem* item_from_index(const QModelIndex& idx) const {
+        if (!idx.isValid()) return &root_item;
+        if (idx.model() == this && idx.internalPointer()) {
+            return static_cast<QStandardItem*>(idx.internalPointer());
+        }
+        return root_item.child(idx.row(), idx.column());
+    }
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const override {
+        const QStandardItem* p = item_from_index(parent);
+        return p ? p->rowCount() : 0;
+    }
+    int columnCount(const QModelIndex& parent = QModelIndex()) const override {
+        const QStandardItem* p = item_from_index(parent);
+        int c = p ? p->columnCount() : 0;
+        if (c == 0) c = fixed_cols;
+        return c > 0 ? c : (root_item.rowCount() > 0 ? std::max(1, root_item.columnCount()) : 0);
+    }
+    QModelIndex index(int row, int column, const QModelIndex& parent = QModelIndex()) const override {
+        const QStandardItem* p = item_from_index(parent);
+        if (!p || row < 0 || column < 0 || row >= p->rowCount()) return QModelIndex();
+        QStandardItem* ch = p->child(row, column);
+        if (!ch && column == 0) return QModelIndex();
+        return QModelIndex(row, column, ch, this);
+    }
+    QModelIndex parent(const QModelIndex& child) const override {
+        if (!child.isValid()) return QModelIndex();
+        QStandardItem* it = item_from_index(child);
+        if (!it || !it->parent_item || it->parent_item == &root_item) return QModelIndex();
+        QStandardItem* p = it->parent_item;
+        return QModelIndex(p->item_row, 0, p, this);
+    }
+    GenericValue data(const QModelIndex& idx, int role = 0) const override {
+        if (!idx.isValid()) return GenericValue();
+        QStandardItem* it = item_from_index(idx);
+        return it ? it->data(role) : GenericValue();
+    }
+    bool setData(const QModelIndex& idx, const GenericValue& value, int role = 0) override {
+        if (!idx.isValid()) return false;
+        QStandardItem* it = item_from_index(idx);
+        if (!it) return false;
+        it->setData(value, role);
+        return true;
+    }
+    bool removeRow(int row, const QModelIndex& parent = QModelIndex()) override {
+        QStandardItem* p = item_from_index(parent);
+        if (!p || row < 0 || row >= p->rowCount()) return false;
+        for (auto* it : p->child_rows[row]) delete it;
+        p->child_rows.erase(p->child_rows.begin() + row);
+        for (size_t r = static_cast<size_t>(row); r < p->child_rows.size(); ++r) {
+            for (auto* it : p->child_rows[r]) {
+                if (it) it->item_row = static_cast<int>(r);
+            }
+        }
+        return true;
+    }
+    void appendRow(QStandardItem* item) { root_item.appendRow(item); }
+    void appendRow(const std::vector<QStandardItem*>& its) { root_item.appendRow(its); }
+    void clear() { root_item.clear_children(); }
+    QStandardItem* item(int row, int col = 0) const { return root_item.child(row, col); }
+    QStandardItem* invisibleRootItem() const { return &root_item; }
+    void setHorizontalHeaderLabels(const QStringList& labels) {
+        if (static_cast<int>(labels.size()) > fixed_cols) fixed_cols = static_cast<int>(labels.size());
+    }
+    void setHorizontalHeaderItem(int col, QStandardItem*) {
+        if (col + 1 > fixed_cols) fixed_cols = col + 1;
+    }
 };
 
-inline QStandardItemModel* create_table_model(const std::vector<std::vector<std::wstring>>&) {
-    return new QStandardItemModel();
+inline QStandardItemModel* create_table_model(const std::vector<std::vector<std::wstring>>& table) {
+    auto* model = new QStandardItemModel();
+    if (table.empty() || table[0].empty()) return model;
+    size_t n_cols = table.size();
+    size_t n_rows = table[0].size();
+    model->fixed_cols = static_cast<int>(n_cols);
+    for (size_t r = 0; r < n_rows; ++r) {
+        std::vector<QStandardItem*> row_items;
+        row_items.reserve(n_cols);
+        for (size_t c = 0; c < n_cols; ++c) {
+            std::wstring cell = (r < table[c].size()) ? table[c][r] : L"";
+            row_items.push_back(new QStandardItem(QString::fromStdWString(cell)));
+        }
+        model->appendRow(row_items);
+    }
+    return model;
 }
-inline QStandardItemModel* create_table_model(const std::vector<std::wstring>&, const std::vector<std::wstring>&) {
-    return new QStandardItemModel();
+inline QStandardItemModel* create_table_model(const std::vector<std::wstring>& col0, const std::vector<std::wstring>& col1) {
+    return create_table_model(std::vector<std::vector<std::wstring>>{ col0, col1 });
 }
 
 class QStringListModel : public QAbstractItemModel {
@@ -2953,8 +3299,19 @@ public:
     QStringListModel(const QStringList& strings, QWidget* parent = nullptr) : lst(strings) {}
     void setStringList(const QStringList& strings) { lst = strings; }
     QStringList stringList() const { return lst; }
-    QModelIndex index(int row, int col = 0, const QModelIndex& parent = QModelIndex()) const {
-        return QModelIndex(row, col);
+    int rowCount(const QModelIndex& parent = QModelIndex()) const override {
+        return parent.isValid() ? 0 : static_cast<int>(lst.size());
+    }
+    int columnCount(const QModelIndex& parent = QModelIndex()) const override {
+        return parent.isValid() ? 0 : 1;
+    }
+    QModelIndex index(int row, int col = 0, const QModelIndex& parent = QModelIndex()) const override {
+        if (parent.isValid() || row < 0 || row >= static_cast<int>(lst.size()) || col != 0) return QModelIndex();
+        return QModelIndex(row, col, nullptr, this);
+    }
+    GenericValue data(const QModelIndex& idx, int role = 0) const override {
+        if (!idx.isValid() || idx.row() < 0 || idx.row() >= static_cast<int>(lst.size())) return GenericValue();
+        return GenericValue(lst[idx.row()]);
     }
 };
 
@@ -2973,13 +3330,35 @@ public:
         ToggleCurrent = Toggle | Current,
         ClearAndSelect = Clear | Select
     };
-    QModelIndex currentIndex() const { return QModelIndex(); }
-    void setCurrentIndex(const QModelIndex&, int = 0) {}
-    void select(const QModelIndex&, int = 0) {}
-    void clearSelection() {}
-    bool hasSelection() const { return false; }
-    QModelIndexList selectedRows(int = 0) const { return {}; }
-    QModelIndexList selectedIndexes() const { return {}; }
+    QModelIndex cur_index;
+    QModelIndexList sel_indexes;
+
+    QModelIndex currentIndex() const { return cur_index; }
+    void setCurrentIndex(const QModelIndex& idx, int flags = SelectCurrent) {
+        cur_index = idx;
+        if (flags & Clear) sel_indexes.clear();
+        if (idx.isValid() && (flags == 0 || (flags & (Select | Current | Rows)))) {
+            sel_indexes = { idx };
+        }
+    }
+    void select(const QModelIndex& idx, int flags = Select) {
+        if (flags & Clear) sel_indexes.clear();
+        if (idx.isValid() && (flags & Select)) {
+            if (std::find(sel_indexes.begin(), sel_indexes.end(), idx) == sel_indexes.end()) {
+                sel_indexes.push_back(idx);
+            }
+            cur_index = idx;
+        }
+    }
+    void clearSelection() { sel_indexes.clear(); cur_index = QModelIndex(); }
+    bool hasSelection() const { return !sel_indexes.empty() || cur_index.isValid(); }
+    QModelIndexList selectedRows(int = 0) const {
+        if (!sel_indexes.empty()) return sel_indexes;
+        return cur_index.isValid() ? QModelIndexList{ cur_index } : QModelIndexList{};
+    }
+    QModelIndexList selectedIndexes() const {
+        return selectedRows();
+    }
 };
 
 class QAbstractItemView : public QWidget {
@@ -2990,20 +3369,29 @@ public:
     enum ScrollHint { EnsureVisible = 0, PositionAtTop = 1, PositionAtBottom = 2, PositionAtCenter = 3 };
     enum ScrollMode { ScrollPerItem, ScrollPerPixel };
 
-    static inline void* activated = nullptr;
-    static inline void* clicked = nullptr;
-    static inline void* pressed = nullptr;
+    std::function<void(const QModelIndex&)> activated;
+    std::function<void(const QModelIndex&)> clicked;
+    std::function<void(const QModelIndex&)> pressed;
 
     QAbstractItemModel* mdl = nullptr;
     QItemSelectionModel sel_model;
     QAbstractItemView(QWidget* parent = nullptr) : QWidget(parent) {}
-    void setParent(QWidget*) {}
+    void setParent(QWidget* p) { parent_w = p; }
     QWidget* viewport() { return this; }
-    virtual void setModel(QAbstractItemModel* model) { mdl = model; }
+    virtual void setModel(QAbstractItemModel* model) {
+        mdl = model;
+        if (mdl && mdl->rowCount() > 0) {
+            sel_model.setCurrentIndex(mdl->index(0, 0), QItemSelectionModel::ClearAndSelect);
+        } else {
+            sel_model.clearSelection();
+        }
+    }
     virtual QAbstractItemModel* model() const { return mdl; }
     virtual QItemSelectionModel* selectionModel() { return &sel_model; }
-    virtual void setCurrentIndex(const QModelIndex&) {}
-    virtual QModelIndex currentIndex() const { return QModelIndex(); }
+    virtual void setCurrentIndex(const QModelIndex& idx) {
+        sel_model.setCurrentIndex(idx, QItemSelectionModel::ClearAndSelect);
+    }
+    virtual QModelIndex currentIndex() const { return sel_model.currentIndex(); }
     virtual void scrollTo(const QModelIndex&, int = 0) {}
     virtual void scrollToTop() {}
     virtual void scrollToBottom() {}
@@ -3018,8 +3406,6 @@ public:
 
 class QListView : public QAbstractItemView {
 public:
-    static inline void* pressed = nullptr;
-    static inline void* clicked = nullptr;
     QListView(QWidget* parent = nullptr) : QAbstractItemView(parent) {}
 };
 
@@ -3073,14 +3459,17 @@ public:
 class QLineEdit : public QWidget {
 public:
     enum EchoMode { Normal, NoEcho, Password, PasswordEchoOnEdit };
-    static inline void* textEdited = nullptr;
-    static inline void* textChanged = nullptr;
+    std::function<void(const QString&)> textEdited;
+    std::function<void(const QString&)> textChanged;
     QString txt;
     QLineEdit(QWidget* parent = nullptr) : QWidget(parent) {}
     QLineEdit(const QString& s, QWidget* parent = nullptr) : QWidget(parent), txt(s) {}
     void setEchoMode(EchoMode) {}
     QString text() const { return txt; }
-    void setText(const QString& s) { txt = s; }
+    void setText(const QString& s) {
+        txt = s;
+        if (textChanged) textChanged(txt);
+    }
     void selectAll() {}
     void clear() { txt.clear(); }
     void setPlaceholderText(const QString&) {}

@@ -97,6 +97,13 @@ public:
 
 
     virtual QAbstractItemView* get_view();
+    QLineEdit* get_line_edit() { return line_edit; }
+    void apply_filter_text(const QString& text) {
+        if (line_edit) {
+            line_edit->txt = text;
+        }
+        on_text_changed(text);
+    }
     void set_filter_column_index(int index);
     std::optional<QModelIndex> get_selected_index();
     virtual std::wstring get_selected_text();
