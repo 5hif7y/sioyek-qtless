@@ -1283,7 +1283,13 @@ public:
         return &d;
     }
     static QModifierFlags queryKeyboardModifiers() {
-        return QModifierFlags();
+        SDL_Keymod mod = SDL_GetModState();
+        int res = 0;
+        if (mod & KMOD_SHIFT) res |= static_cast<int>(Qt::ShiftModifier);
+        if (mod & KMOD_CTRL)  res |= static_cast<int>(Qt::ControlModifier);
+        if (mod & KMOD_ALT)   res |= static_cast<int>(Qt::AltModifier);
+        if (mod & KMOD_GUI)   res |= static_cast<int>(Qt::MetaModifier);
+        return QModifierFlags(res);
     }
     static QFont font();
 };
@@ -1731,17 +1737,22 @@ class QMouseEvent {
 public:
     int x_pos = 0, y_pos = 0;
     int btn = 0;
-    QMouseEvent(int x = 0, int y = 0, int b = 0) : x_pos(x), y_pos(y), btn(b) {}
+    int held_buttons = 0;
+    QModifierFlags mods;
+    QMouseEvent(int x = 0, int y = 0, int b = 0, int btns = 0, QModifierFlags m = QModifierFlags())
+        : x_pos(x), y_pos(y), btn(b), held_buttons(btns), mods(m) {}
     int x() const { return x_pos; }
     int y() const { return y_pos; }
     int button() const { return btn; }
+    Qt::MouseButtons buttons() const { return Qt::MouseButtons(held_buttons); }
+    QModifierFlags modifiers() const { return mods; }
     QPoint pos() const { return QPoint(x_pos, y_pos); }
     QPoint globalPos() const { return pos(); }
 };
 
 struct QPointingDevice {
     enum class PointerType { Unknown, Generic, Finger, Pen, Eraser, Cursor };
-    PointerType pointerType() const { return PointerType::Finger; }
+    PointerType pointerType() const { return PointerType::Generic; }
 };
 
 class QWheelEvent {
@@ -1749,12 +1760,16 @@ public:
     int delta_val = 0;
     int x_pos = 0, y_pos = 0;
     int x_delta = 0, y_delta = 0;
-    QWheelEvent(int d = 0, int x = 0, int y = 0) : delta_val(d), x_pos(x), y_pos(y), x_delta(0), y_delta(d) {}
-    QWheelEvent(int dx, int dy, int x, int y) : delta_val(dy), x_pos(x), y_pos(y), x_delta(dx), y_delta(dy) {}
+    QModifierFlags mods;
+    QWheelEvent(int d = 0, int x = 0, int y = 0, QModifierFlags m = QModifierFlags())
+        : delta_val(d), x_pos(x), y_pos(y), x_delta(0), y_delta(d), mods(m) {}
+    QWheelEvent(int dx, int dy, int x, int y, QModifierFlags m = QModifierFlags())
+        : delta_val(dy), x_pos(x), y_pos(y), x_delta(dx), y_delta(dy), mods(m) {}
     int delta() const { return delta_val; }
     QPoint pos() const { return QPoint(x_pos, y_pos); }
     QPoint position() const { return QPoint(x_pos, y_pos); }
     QPoint angleDelta() const { return QPoint(x_delta, delta_val); }
+    QModifierFlags modifiers() const { return mods; }
     QPointingDevice* pointingDevice() const { static QPointingDevice dev; return &dev; }
 };
 

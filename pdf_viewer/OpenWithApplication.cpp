@@ -236,7 +236,9 @@ int OpenWithApplication::exec() {
                     if (event.button.button == SDL_BUTTON_X1)     btn = Qt::XButton1;
                     if (event.button.button == SDL_BUTTON_X2)     btn = Qt::XButton2;
 
-                    QMouseEvent me(event.button.x, event.button.y, btn);
+                    QMouseEvent me(event.button.x, event.button.y, btn,
+                                   static_cast<int>(QGuiApplication::mouseButtons()),
+                                   QGuiApplication::keyboardModifiers());
                     if (event.button.clicks >= 2) {
                         main_widget->mouseDoubleClickEvent(&me);
                     } else {
@@ -253,13 +255,17 @@ int OpenWithApplication::exec() {
                     if (event.button.button == SDL_BUTTON_X1)     btn = Qt::XButton1;
                     if (event.button.button == SDL_BUTTON_X2)     btn = Qt::XButton2;
 
-                    QMouseEvent me(event.button.x, event.button.y, btn);
+                    QMouseEvent me(event.button.x, event.button.y, btn,
+                                   static_cast<int>(QGuiApplication::mouseButtons()),
+                                   QGuiApplication::keyboardModifiers());
                     main_widget->mouseReleaseEvent(&me);
                     break;
                 }
 
                 case SDL_MOUSEMOTION: {
-                    QMouseEvent me(event.motion.x, event.motion.y, 0);
+                    QMouseEvent me(event.motion.x, event.motion.y, Qt::NoButton,
+                                   static_cast<int>(QGuiApplication::mouseButtons()),
+                                   QGuiApplication::keyboardModifiers());
                     main_widget->mouseMoveEvent(&me);
                     break;
                 }
@@ -273,7 +279,7 @@ int OpenWithApplication::exec() {
                         dx = -dx;
                         dy = -dy;
                     }
-                    QWheelEvent we(dx, dy, mx, my);
+                    QWheelEvent we(dx, dy, mx, my, QGuiApplication::keyboardModifiers());
                     main_widget->wheelEvent(&we);
                     break;
                 }
