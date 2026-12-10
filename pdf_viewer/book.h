@@ -12,6 +12,8 @@
 
 using DbValue = std::variant<int, int64_t, double, float, char, std::string, std::wstring>;
 
+bool save_rgba_png(const std::string& path, int width, int height, const uint8_t* rgba);
+
 struct RawPixmap {
     int w = 0;
     int h = 0;
@@ -21,15 +23,59 @@ struct RawPixmap {
 
     RawPixmap() = default;
     // Width/height pair, mirroring QPixmap(int, int).
-    RawPixmap(int width, int height) : w(width), h(height), samples(w * h * 4, 255) {}
+    RawPixmap(int width, int height) : w(width), h(height), samples(static_cast<size_t>(std::max(0, w)) * static_cast<size_t>(std::max(0, h)) * 4, 255) {}
     template<typename SizeT>
-    RawPixmap(const SizeT& s) : w(s.width()), h(s.height()), samples(w * h * 4, 255) {}
+    RawPixmap(const SizeT& s) : w(s.width()), h(s.height()), samples(static_cast<size_t>(std::max(0, w)) * static_cast<size_t>(std::max(0, h)) * 4, 255) {}
+
     template<typename RectT>
-    RawPixmap copy(const RectT& r) const { return *this; }
+    RawPixmap copy(const RectT& r) const {
+        if (w <= 0 || h <= 0 || samples.size() < static_cast<size_t>(w) * static_cast<size_t>(h) * 4) {
+            return RawPixmap();
+        }
+        int x0 = std::max(0, std::min(w, r.x()));
+        int y0 = std::max(0, std::min(h, r.y()));
+        int x1 = std::max(x0, std::min(w, r.x() + r.width()));
+        int y1 = std::max(y0, std::min(h, r.y() + r.height()));
+        int cw = x1 - x0;
+        int ch = y1 - y0;
+        if (cw <= 0 || ch <= 0) return RawPixmap();
+        RawPixmap out(cw, ch);
+        out.dpr = dpr;
+        for (int row = 0; row < ch; ++row) {
+            const uint8_t* src = samples.data() + (static_cast<size_t>(y0 + row) * w + x0) * 4;
+            uint8_t* dst = out.samples.data() + (static_cast<size_t>(row) * cw) * 4;
+            std::memcpy(dst, src, static_cast<size_t>(cw) * 4);
+        }
+        return out;
+    }
+
     template<typename StringT>
-    bool save(const StringT& path) const { return true; }
+    bool save(const StringT& path) const {
+        if (w <= 0 || h <= 0 || samples.size() < static_cast<size_t>(w) * static_cast<size_t>(h) * 4) {
+            return false;
+        }
+        std::string p_str;
+        if constexpr (std::is_same_v<std::decay_t<StringT>, std::string>) {
+            p_str = path;
+        } else if constexpr (std::is_same_v<std::decay_t<StringT>, const char*> || std::is_same_v<std::decay_t<StringT>, char*>) {
+            p_str = path ? std::string(path) : std::string();
+        } else {
+            p_str = path.toStdString();
+        }
+        if (p_str.empty()) return false;
+        return save_rgba_png(p_str, w, h, samples.data());
+    }
+
     template<typename ImageT>
-    static RawPixmap fromImage(const ImageT& img) { return RawPixmap(); }
+    static RawPixmap fromImage(const ImageT& img) {
+        if (img.width() <= 0 || img.height() <= 0) return RawPixmap();
+        RawPixmap out(img.width(), img.height());
+        size_t bytes = static_cast<size_t>(out.w) * static_cast<size_t>(out.h) * 4;
+        if (img.data.size() >= bytes) {
+            std::memcpy(out.samples.data(), img.bits(), bytes);
+        }
+        return out;
+    }
 
     int width() const { return w; }
     int height() const { return h; }

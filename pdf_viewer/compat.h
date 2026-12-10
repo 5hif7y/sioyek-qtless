@@ -15,6 +15,8 @@
 #include <fstream>
 #include <filesystem>
 #include <unistd.h>
+#include <sys/wait.h>
+#include <sys/inotify.h>
 #include <SDL2/SDL.h>
 
 #include "utf8.h"
@@ -23,6 +25,7 @@
 #include "RunGuard.h"
 
 struct RawPixmap;
+bool save_raw_pixmap_to_png(const RawPixmap& pm, const std::string& path);
 
 #ifndef SIOYEK_QT6
 #define SIOYEK_QT6 1
@@ -1201,9 +1204,13 @@ public:
         return 1;
     }
     template<typename Sender, typename Arg, typename Slot>
-    static int connect(Sender* sender, std::function<void(Arg)> Sender::* member, Slot slot) {
+    static int connect(Sender* sender, std::function<void(Arg)> Sender::* member, Slot&& slot) {
         if (sender) {
-            sender->*member = slot;
+            if constexpr (std::is_invocable_v<Slot, Arg>) {
+                sender->*member = std::forward<Slot>(slot);
+            } else if constexpr (std::is_invocable_v<Slot>) {
+                sender->*member = [s = std::forward<Slot>(slot)](Arg) mutable { s(); };
+            }
         }
         return 1;
     }
@@ -1256,7 +1263,16 @@ public:
     void setText(const QString& s) {
         SDL_SetClipboardText(s.toStdString().c_str());
     }
-    void setPixmap(const RawPixmap&) {}
+    void setPixmap(const RawPixmap& pm) {
+        const std::string tmp_png = "/tmp/sioyek_clipboard_" + std::to_string(getpid()) + ".png";
+        if (!save_raw_pixmap_to_png(pm, tmp_png)) return;
+        const char* wayland = std::getenv("WAYLAND_DISPLAY");
+        std::string cmd = (wayland && wayland[0] != '\0')
+            ? ("(wl-copy --type image/png < '" + tmp_png + "') >/dev/null 2>&1 &")
+            : ("(xclip -selection clipboard -t image/png -i '" + tmp_png + "') >/dev/null 2>&1 &");
+        int rc = std::system(cmd.c_str());
+        (void)rc;
+    }
 };
 
 namespace Qt {
@@ -1768,11 +1784,85 @@ public:
 
 class QFileSystemWatcher : public QObject {
 public:
-    static inline void* fileChanged = nullptr;
-    static inline void* directoryChanged = nullptr;
-    void addPath(const QString&) {}
-    void addPaths(const QStringList&) {}
-    void removePath(const QString&) {}
+    std::function<void(const QString&)> fileChanged;
+    std::function<void(const QString&)> directoryChanged;
+    int inotify_fd = -1;
+    std::map<int, std::string> wd_to_path;
+    static inline std::vector<QFileSystemWatcher*> all_watchers;
+
+    QFileSystemWatcher() {
+        inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+        all_watchers.push_back(this);
+    }
+    ~QFileSystemWatcher() override {
+        auto it = std::find(all_watchers.begin(), all_watchers.end(), this);
+        if (it != all_watchers.end()) all_watchers.erase(it);
+        if (inotify_fd >= 0) {
+            ::close(inotify_fd);
+            inotify_fd = -1;
+        }
+    }
+    void addPath(const QString& path) {
+        if (inotify_fd < 0 || path.isEmpty()) return;
+        std::string p = path.toStdString();
+        int wd = inotify_add_watch(inotify_fd, p.c_str(), IN_MODIFY | IN_CLOSE_WRITE | IN_MOVE_SELF | IN_DELETE_SELF | IN_ATTRIB);
+        if (wd >= 0) {
+            wd_to_path[wd] = p;
+        }
+    }
+    void addPaths(const QStringList& paths) {
+        for (const auto& p : paths) addPath(p);
+    }
+    void removePath(const QString& path) {
+        if (inotify_fd < 0) return;
+        std::string p = path.toStdString();
+        for (auto it = wd_to_path.begin(); it != wd_to_path.end(); ) {
+            if (it->second == p) {
+                inotify_rm_watch(inotify_fd, it->first);
+                it = wd_to_path.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    void poll_events() {
+        if (inotify_fd < 0) return;
+        alignas(struct inotify_event) char buf[4096];
+        while (true) {
+            ssize_t len = ::read(inotify_fd, buf, sizeof(buf));
+            if (len <= 0) break;
+            ssize_t offset = 0;
+            while (offset < len) {
+                const auto* ev = reinterpret_cast<const struct inotify_event*>(buf + offset);
+                auto it = wd_to_path.find(ev->wd);
+                if (it != wd_to_path.end()) {
+                    std::string p = it->second;
+                    bool is_dir = std::filesystem::is_directory(p);
+                    if (ev->mask & (IN_IGNORED | IN_DELETE_SELF | IN_MOVE_SELF)) {
+                        wd_to_path.erase(it);
+                        if (std::filesystem::exists(p)) {
+                            addPath(QString::fromStdString(p));
+                        }
+                    }
+                    QString qp = QString::fromStdString(p);
+                    if (is_dir) {
+                        if (directoryChanged) directoryChanged(qp);
+                    } else {
+                        if (fileChanged) fileChanged(qp);
+                    }
+                }
+                offset += static_cast<ssize_t>(sizeof(struct inotify_event) + ev->len);
+            }
+        }
+    }
+    static void poll_all() {
+        auto copy = all_watchers;
+        for (auto* w : copy) {
+            if (std::find(all_watchers.begin(), all_watchers.end(), w) != all_watchers.end()) {
+                w->poll_events();
+            }
+        }
+    }
 };
 
 class QTextStream {
@@ -2296,9 +2386,57 @@ public:
 class QProcess {
 public:
     static QStringList splitCommand(const QString& cmd) {
-        return cmd.split(QChar(' '));
+        QStringList args;
+        std::string s = cmd.toStdString();
+        std::string cur;
+        bool in_single = false, in_double = false;
+        for (size_t i = 0; i < s.size(); ++i) {
+            char c = s[i];
+            if (c == '\'' && !in_double) {
+                in_single = !in_single;
+            } else if (c == '"' && !in_single) {
+                in_double = !in_double;
+            } else if (c == '\\' && !in_single && i + 1 < s.size()) {
+                cur.push_back(s[++i]);
+            } else if (std::isspace(static_cast<unsigned char>(c)) && !in_single && !in_double) {
+                if (!cur.empty()) {
+                    args.push_back(QString::fromStdString(cur));
+                    cur.clear();
+                }
+            } else {
+                cur.push_back(c);
+            }
+        }
+        if (!cur.empty()) args.push_back(QString::fromStdString(cur));
+        return args;
     }
     static bool startDetached(const QString& program, const QStringList& arguments = {}) {
+        std::string prog = program.toStdString();
+        if (prog.empty()) return false;
+        std::vector<std::string> argv_store;
+        argv_store.push_back(prog);
+        for (const auto& a : arguments) {
+            argv_store.push_back(a.toStdString());
+        }
+        std::vector<char*> argv;
+        argv.reserve(argv_store.size() + 1);
+        for (auto& s : argv_store) argv.push_back(s.data());
+        argv.push_back(nullptr);
+
+        // Double-fork so detached child is reaped by init (no zombies)
+        pid_t pid = ::fork();
+        if (pid < 0) return false;
+        if (pid == 0) {
+            ::setsid();
+            pid_t grand = ::fork();
+            if (grand == 0) {
+                ::execvp(prog.c_str(), argv.data());
+                ::_exit(127);
+            }
+            ::_exit(0);
+        }
+        int status = 0;
+        ::waitpid(pid, &status, 0);
         return true;
     }
 };
@@ -2934,13 +3072,94 @@ public:
 
 class QFileDialog : public QWidget {
 public:
-    QFileDialog(QWidget* parent = nullptr, const QString& = "", const QString& = "", const QString& = "") : QWidget(parent) {}
-    void setDirectory(const QString&) {}
-    bool exec() { return false; }
-    QStringList selectedFiles() const { return QStringList(); }
-    static QString getExistingDirectory(QWidget* = nullptr, const QString& = "", const QString& = "") { return QString(); }
-    static QString getOpenFileName(QWidget* = nullptr, const QString& = "", const QString& = "", const QString& = "") { return QString(); }
-    static QString getSaveFileName(QWidget* = nullptr, const QString& = "", const QString& = "", const QString& = "") { return QString(); }
+    QString dialog_title;
+    QString dialog_dir;
+    QString dialog_filter;
+    QStringList selected;
+
+    static std::string shell_quote(const std::string& s) {
+        std::string out = "'";
+        for (char c : s) {
+            if (c == '\'') out += "'\\''";
+            else out.push_back(c);
+        }
+        out.push_back('\'');
+        return out;
+    }
+    static std::string run_dialog_cmd(const std::string& cmd) {
+        FILE* fp = ::popen(cmd.c_str(), "r");
+        if (!fp) return "";
+        std::string res;
+        char buf[512];
+        while (std::fgets(buf, sizeof(buf), fp)) res += buf;
+        int rc = ::pclose(fp);
+        if (rc != 0) return "";
+        while (!res.empty() && (res.back() == '\n' || res.back() == '\r')) res.pop_back();
+        return res;
+    }
+    static bool has_tool(const char* name) {
+        std::string cmd = std::string("command -v ") + name + " >/dev/null 2>&1";
+        return std::system(cmd.c_str()) == 0;
+    }
+
+    QFileDialog(QWidget* parent = nullptr, const QString& title = "", const QString& dir = "", const QString& filter = "")
+        : QWidget(parent), dialog_title(title), dialog_dir(dir), dialog_filter(filter) {}
+    void setDirectory(const QString& dir) { dialog_dir = dir; }
+    bool exec() {
+        selected.clear();
+        QString res = getOpenFileName(this, dialog_title, dialog_dir, dialog_filter);
+        if (!res.isEmpty()) {
+            selected.push_back(res);
+            return true;
+        }
+        return false;
+    }
+    QStringList selectedFiles() const { return selected; }
+    static QString getExistingDirectory(QWidget* = nullptr, const QString& title = "", const QString& dir = "") {
+        std::string t = title.isEmpty() ? "Select Folder" : title.toStdString();
+        std::string d = dir.toStdString();
+        if (has_tool("zenity")) {
+            std::string cmd = "zenity --file-selection --directory --title=" + shell_quote(t);
+            if (!d.empty()) cmd += " --filename=" + shell_quote(d + "/");
+            cmd += " 2>/dev/null";
+            return QString::fromStdString(run_dialog_cmd(cmd));
+        }
+        if (has_tool("kdialog")) {
+            std::string cmd = "kdialog --getexistingdirectory " + shell_quote(d.empty() ? "." : d) + " --title " + shell_quote(t) + " 2>/dev/null";
+            return QString::fromStdString(run_dialog_cmd(cmd));
+        }
+        return QString();
+    }
+    static QString getOpenFileName(QWidget* = nullptr, const QString& title = "", const QString& dir = "", const QString& = "") {
+        std::string t = title.isEmpty() ? "Open File" : title.toStdString();
+        std::string d = dir.toStdString();
+        if (has_tool("zenity")) {
+            std::string cmd = "zenity --file-selection --title=" + shell_quote(t);
+            if (!d.empty()) cmd += " --filename=" + shell_quote(d + "/");
+            cmd += " 2>/dev/null";
+            return QString::fromStdString(run_dialog_cmd(cmd));
+        }
+        if (has_tool("kdialog")) {
+            std::string cmd = "kdialog --getopenfilename " + shell_quote(d.empty() ? "." : d) + " --title " + shell_quote(t) + " 2>/dev/null";
+            return QString::fromStdString(run_dialog_cmd(cmd));
+        }
+        return QString();
+    }
+    static QString getSaveFileName(QWidget* = nullptr, const QString& title = "", const QString& dir = "", const QString& = "") {
+        std::string t = title.isEmpty() ? "Save File" : title.toStdString();
+        std::string d = dir.toStdString();
+        if (has_tool("zenity")) {
+            std::string cmd = "zenity --file-selection --save --confirm-overwrite --title=" + shell_quote(t);
+            if (!d.empty()) cmd += " --filename=" + shell_quote(d + "/");
+            cmd += " 2>/dev/null";
+            return QString::fromStdString(run_dialog_cmd(cmd));
+        }
+        if (has_tool("kdialog")) {
+            std::string cmd = "kdialog --getsavefilename " + shell_quote(d.empty() ? "." : d) + " --title " + shell_quote(t) + " 2>/dev/null";
+            return QString::fromStdString(run_dialog_cmd(cmd));
+        }
+        return QString();
+    }
 };
 
 class QQuickWidget : public QWidget {

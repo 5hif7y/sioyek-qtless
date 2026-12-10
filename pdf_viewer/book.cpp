@@ -1,6 +1,8 @@
 #include "book.h"
 #include "utils.h"
 #include "document.h"
+#include <zlib.h>
+#include <fstream>
 
 extern float BOOKMARK_RECT_SIZE;
 
@@ -389,4 +391,65 @@ std::string reference_type_string(ReferenceType rt) {
     if (rt == ReferenceType::Generic) return "generic";
     if (rt == ReferenceType::Link) return "link";
     return "";
+}
+
+static void png_write_u32_be(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
+    out.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+    out.push_back(static_cast<uint8_t>(v & 0xFF));
+}
+
+static void png_write_chunk(std::vector<uint8_t>& out, const char type[4], const uint8_t* data, uint32_t len) {
+    png_write_u32_be(out, len);
+    size_t type_pos = out.size();
+    out.insert(out.end(), type, type + 4);
+    if (len > 0 && data) {
+        out.insert(out.end(), data, data + len);
+    }
+    uLong crc = crc32(0L, Z_NULL, 0);
+    crc = crc32(crc, out.data() + type_pos, 4 + len);
+    png_write_u32_be(out, static_cast<uint32_t>(crc));
+}
+
+bool save_rgba_png(const std::string& path, int width, int height, const uint8_t* rgba) {
+    if (width <= 0 || height <= 0 || !rgba) return false;
+    size_t row_bytes = static_cast<size_t>(width) * 4;
+    std::vector<uint8_t> raw(static_cast<size_t>(height) * (row_bytes + 1));
+    for (int y = 0; y < height; ++y) {
+        size_t dst_off = static_cast<size_t>(y) * (row_bytes + 1);
+        raw[dst_off] = 0; // Filter type 0 (None)
+        std::memcpy(raw.data() + dst_off + 1, rgba + static_cast<size_t>(y) * row_bytes, row_bytes);
+    }
+
+    uLongf comp_len = compressBound(static_cast<uLong>(raw.size()));
+    std::vector<uint8_t> comp(comp_len);
+    if (compress2(comp.data(), &comp_len, raw.data(), static_cast<uLong>(raw.size()), Z_DEFAULT_COMPRESSION) != Z_OK) {
+        return false;
+    }
+
+    std::vector<uint8_t> png;
+    static const uint8_t sig[8] = { 137, 80, 78, 71, 13, 10, 26, 10 };
+    png.insert(png.end(), sig, sig + 8);
+
+    std::vector<uint8_t> ihdr;
+    png_write_u32_be(ihdr, static_cast<uint32_t>(width));
+    png_write_u32_be(ihdr, static_cast<uint32_t>(height));
+    ihdr.push_back(8); // bit depth
+    ihdr.push_back(6); // RGBA
+    ihdr.push_back(0); // compression
+    ihdr.push_back(0); // filter
+    ihdr.push_back(0); // interlace
+    png_write_chunk(png, "IHDR", ihdr.data(), static_cast<uint32_t>(ihdr.size()));
+    png_write_chunk(png, "IDAT", comp.data(), static_cast<uint32_t>(comp_len));
+    png_write_chunk(png, "IEND", nullptr, 0);
+
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) return false;
+    out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+    return out.good();
+}
+
+bool save_raw_pixmap_to_png(const RawPixmap& pm, const std::string& path) {
+    return pm.save(path);
 }

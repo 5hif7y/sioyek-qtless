@@ -371,6 +371,9 @@ int OpenWithApplication::exec() {
             run_guard->poll_events();
         }
 
+        // Poll inotify file-system watchers (live reload of prefs_user.config / keys_user.config)
+        QFileSystemWatcher::poll_all();
+
         // Propagate document/window title changes to the SDL window
         {
             std::string cur_title = main_widget->windowTitle().toStdString();
